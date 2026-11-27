@@ -1,0 +1,849 @@
+{
+  "generatedAt": "2026-11-27T19:17:56.744Z",
+  "collections": [
+    {
+      "name": "users",
+      "type": "auth",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.profile = 'admin_geral'",
+        "update": "@request.auth.profile = 'admin_geral' || (id = @request.auth.id && @request.body.profile:changed = false)",
+        "delete": "@request.auth.profile = 'admin_geral'"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "avatar",
+          "type": "file",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "profile",
+          "type": "select",
+          "required": false,
+          "system": false,
+          "selectValues": ["admin_geral", "gestor_unidade", "operador", "visualizador"]
+        },
+        {
+          "name": "unit_id",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "phone",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "active",
+          "type": "bool",
+          "required": false,
+          "system": false
+        }
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX `idx_tokenKey__pb_users_auth_` ON `users` (`tokenKey`)",
+        "CREATE UNIQUE INDEX `idx_email__pb_users_auth_` ON `users` (`email`) WHERE `email` != ''"
+      ]
+    },
+    {
+      "name": "units",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.profile = 'admin_geral'",
+        "update": "@request.auth.profile = 'admin_geral'",
+        "delete": "@request.auth.profile = 'admin_geral'"
+      },
+      "fields": [
+        {
+          "name": "code",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "active",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": ["CREATE UNIQUE INDEX idx_units_code ON units (code)"]
+    },
+    {
+      "name": "sectors",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.profile = 'admin_geral' || (@request.auth.profile = 'gestor_unidade' && @request.auth.unit_id = unit)",
+        "update": "@request.auth.profile = 'admin_geral' || (@request.auth.profile = 'gestor_unidade' && @request.auth.unit_id = unit)",
+        "delete": "@request.auth.profile = 'admin_geral'"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "unit",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "units"
+        },
+        {
+          "name": "active",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": ["CREATE INDEX idx_sectors_unit ON sectors (unit)"]
+    },
+    {
+      "name": "contacts",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "update": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "delete": "@request.auth.profile = 'admin_geral'"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "phone",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "unit",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "units"
+        },
+        {
+          "name": "sector",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "sectors"
+        },
+        {
+          "name": "role_title",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "notes",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "active",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX idx_contacts_phone ON contacts (phone)",
+        "CREATE INDEX idx_contacts_unit ON contacts (unit)",
+        "CREATE INDEX idx_contacts_sector ON contacts (sector)"
+      ]
+    },
+    {
+      "name": "messages",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "update": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "delete": "@request.auth.profile = 'admin_geral'"
+      },
+      "fields": [
+        {
+          "name": "title",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "category",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "content",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "priority",
+          "type": "select",
+          "required": true,
+          "system": false,
+          "selectValues": ["Baixa", "Média", "Alta", "Crítica"]
+        },
+        {
+          "name": "active",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "user_responsible",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "users"
+        },
+        {
+          "name": "attachment_type",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": [
+        "CREATE INDEX idx_messages_category ON messages (category)",
+        "CREATE INDEX idx_messages_priority ON messages (priority)"
+      ]
+    },
+    {
+      "name": "schedules",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "update": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "delete": "@request.auth.profile = 'admin_geral'"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "message",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "messages"
+        },
+        {
+          "name": "frequency",
+          "type": "select",
+          "required": true,
+          "system": false,
+          "selectValues": ["unico", "diario", "semanal"]
+        },
+        {
+          "name": "weekdays",
+          "type": "json",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "start_date",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "end_date",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "active",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "immediate",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "user_responsible",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "users"
+        },
+        {
+          "name": "unit_scope",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "units"
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": ["CREATE INDEX idx_schedules_active ON schedules (active)"]
+    },
+    {
+      "name": "schedule_times",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "update": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "delete": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'"
+      },
+      "fields": [
+        {
+          "name": "schedule",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "schedules"
+        },
+        {
+          "name": "time",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": ["CREATE INDEX idx_schedtimes_sched ON schedule_times (schedule)"]
+    },
+    {
+      "name": "schedule_recipients",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "update": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "delete": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'"
+      },
+      "fields": [
+        {
+          "name": "schedule",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "schedules"
+        },
+        {
+          "name": "recipient_type",
+          "type": "select",
+          "required": true,
+          "system": false,
+          "selectValues": ["contact", "sector", "unit"]
+        },
+        {
+          "name": "contact",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "contacts"
+        },
+        {
+          "name": "sector",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "sectors"
+        },
+        {
+          "name": "unit",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "units"
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": ["CREATE INDEX idx_schedrecip_sched ON schedule_recipients (schedule)"]
+    },
+    {
+      "name": "queue_items",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.profile = 'admin_geral' || @request.auth.profile = 'gestor_unidade' || @request.auth.profile = 'operador'",
+        "update": "@request.auth.id != ''",
+        "delete": "@request.auth.profile = 'admin_geral'"
+      },
+      "fields": [
+        {
+          "name": "schedule",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "schedules"
+        },
+        {
+          "name": "message",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "messages"
+        },
+        {
+          "name": "contact",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "contacts"
+        },
+        {
+          "name": "recipient_name",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "recipient_phone",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "unit",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "units"
+        },
+        {
+          "name": "sector",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "sectors"
+        },
+        {
+          "name": "message_title",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "content_snapshot",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "scheduled_at",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "required": true,
+          "system": false,
+          "selectValues": [
+            "programado",
+            "pendente",
+            "processando",
+            "aceito",
+            "enviado",
+            "entregue",
+            "falhou",
+            "cancelado"
+          ]
+        },
+        {
+          "name": "attempts",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "max_attempts",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "idempotency_key",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "locked_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "locked_by",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "last_error",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "sent_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "delivered_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "execution_log",
+          "type": "json",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": [
+        "CREATE INDEX idx_queue_status_sched ON queue_items (status, scheduled_at)",
+        "CREATE INDEX idx_queue_sched ON queue_items (schedule)",
+        "CREATE UNIQUE INDEX idx_queue_idempotency ON queue_items (idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key != ''"
+      ]
+    },
+    {
+      "name": "integrations_config",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.profile = 'admin_geral'",
+        "view": "@request.auth.profile = 'admin_geral'",
+        "create": "@request.auth.profile = 'admin_geral'",
+        "update": "@request.auth.profile = 'admin_geral'",
+        "delete": "@request.auth.profile = 'admin_geral'"
+      },
+      "fields": [
+        {
+          "name": "key",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "maestro_endpoint",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "maestro_api_token",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "whatsapp_provider",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "sender_phone",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connection_status",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "last_execution_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "last_error",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "environment_mode",
+          "type": "select",
+          "required": true,
+          "system": false,
+          "selectValues": ["testes", "producao"]
+        },
+        {
+          "name": "production_blocked_reason",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": ["CREATE UNIQUE INDEX idx_integrations_key ON integrations_config (key)"]
+    },
+    {
+      "name": "audit_logs",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.profile = 'admin_geral'",
+        "view": "@request.auth.profile = 'admin_geral'",
+        "create": "@request.auth.id != ''",
+        "update": null,
+        "delete": null
+      },
+      "fields": [
+        {
+          "name": "user",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "users"
+        },
+        {
+          "name": "user_email",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "action",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "entity",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "entity_id",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "details",
+          "type": "json",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "ip_address",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": [
+        "CREATE INDEX idx_audit_created ON audit_logs (created DESC)",
+        "CREATE INDEX idx_audit_entity ON audit_logs (entity)"
+      ]
+    }
+  ]
+}
