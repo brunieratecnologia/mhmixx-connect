@@ -1,402 +1,931 @@
-import React, { useState, useEffect } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import pb from '@/lib/pocketbase/client'
 import { logAudit } from '@/lib/audit'
+import { useConnectorStatus } from '@/hooks/useConnectorStatus'
+import { buildConnectorFiles } from '@/lib/connectorPackage'
+import { createZip, downloadZip } from '@/lib/zip'
+import { formatPhoneDisplay } from '@/lib/phone'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import {
-  Workflow,
-  AlertCircle,
-  CheckCircle2,
-  Lock,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import {
+  Usb,
+  Smartphone,
+  Clock,
+  Send,
+  CalendarClock,
+  Hourglass,
+  AlertTriangle,
+  Download,
+  KeyRound,
+  Pause,
+  Play,
+  FlaskConical,
+  Ban,
+  ShieldAlert,
   RefreshCw,
-  Server,
-  MessageCircle,
-  ExternalLink,
-  Code2,
-  ShieldCheck,
-  FileCode,
+  Workflow,
+  Copy,
+  Eye,
+  EyeOff,
+  Loader2,
+  Info,
+  Lock,
 } from 'lucide-react'
 
-interface IntegrationData {
-  id: string
-  key: string
-  maestro_endpoint: string
-  whatsapp_provider: string
-  sender_phone: string
-  connection_status: string
-  last_execution_at: string
-  last_error: string
-  environment_mode: 'testes' | 'producao'
-  production_blocked_reason: string
+function fmtDateTime(value?: string | null) {
+  if (!value) return '—'
+  const d = new Date(value)
+  if (isNaN(d.getTime())) return value
+  return d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+}
+
+function StatusBadge({
+  ok,
+  offline,
+  children,
+}: {
+  ok?: boolean
+  offline?: boolean
+  children: React.ReactNode
+}) {
+  const cls = ok
+    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+    : offline
+      ? 'bg-red-50 text-red-700 border-red-300'
+      : 'bg-amber-50 text-amber-800 border-amber-300'
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${cls}`}
+    >
+      {children}
+    </span>
+  )
+}
+
+function StatCard({
+  icon,
+  label,
+  value,
+  alert,
+}: {
+  icon: React.ReactNode
+  label: string
+  value: string
+  alert?: boolean
+}) {
+  return (
+    <div
+      className="rounded-xl border p-4 flex flex-col gap-1 shadow-sm"
+      style={{
+        backgroundColor: '#FFFDF8',
+        borderColor: alert ? 'rgba(220,38,38,0.35)' : 'rgba(189,163,210,0.3)',
+      }}
+    >
+      <span className="text-[11px] font-semibold text-[#302338]/70 flex items-center gap-1.5">
+        {icon}
+        {label}
+      </span>
+      <span
+        className={`text-sm font-bold leading-snug break-words ${alert ? 'text-red-700' : 'text-[#302338]'}`}
+      >
+        {value}
+      </span>
+    </div>
+  )
 }
 
 export default function Integracoes() {
-  const [data, setData] = useState<IntegrationData | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [testing, setTesting] = useState(false)
-  const [testResult, setTestResult] = useState<any | null>(null)
-  const [testError, setTestError] = useState<string | null>(null)
+  const { data, queue, counts, loading, refresh } = useConnectorStatus()
 
-  // Form
-  const [maestroEndpoint, setMaestroEndpoint] = useState('')
-  const [maestroToken, setMaestroToken] = useState('')
-  const [whatsappProvider, setWhatsappProvider] = useState('')
-  const [senderPhone, setSenderPhone] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [saveSuccess, setSaveSuccess] = useState(false)
+  // Chave de integração (exibida uma única vez após gerar)
+  const [newKey, setNewKey] = useState<string | null>(null)
+  const [showKey, setShowKey] = useState(false)
+  const [keyBusy, setKeyBusy] = useState(false)
+  const [revokeOpen, setRevokeOpen] = useState(false)
+  const [revokeBusy, setRevokeBusy] = useState(false)
+  const [keyMsg, setKeyMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
-  const fetchConfig = async () => {
-    setLoading(true)
-    try {
-      const rec = await pb
-        .collection('integrations_config')
-        .getFirstListItem<IntegrationData>('key = "main"')
-      setData(rec)
-      setMaestroEndpoint(rec.maestro_endpoint || '')
-      setWhatsappProvider(rec.whatsapp_provider || 'evolution_api')
-      setSenderPhone(rec.sender_phone || '')
-    } catch (e) {
-      console.error('Erro ao buscar configuração de integrações:', e)
-    } finally {
-      setLoading(false)
-    }
-  }
+  // Pausa / retomada de envios
+  const [pauseOpen, setPauseOpen] = useState(false)
+  const [resumeOpen, setResumeOpen] = useState(false)
+  const [pauseBusy, setPauseBusy] = useState(false)
+
+  // Download do pacote do conector
+  const [downloadBusy, setDownloadBusy] = useState(false)
+
+  // Envio de teste
+  const [testOpen, setTestOpen] = useState(false)
+  const [testBusy, setTestBusy] = useState(false)
+  const [testContact, setTestContact] = useState('')
+  const [testText, setTestText] = useState(
+    'MHMIXX CONNECT v0.0.2 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
+  )
+  const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+  const [contacts, setContacts] = useState<Array<{ id: string; name: string; phone: string }>>([])
+
+  const hasKey = Boolean(data?.integration_key)
 
   useEffect(() => {
-    fetchConfig()
-  }, [])
-
-  const handleTestConnection = async () => {
-    setTesting(true)
-    setTestError(null)
-    setTestResult(null)
-
-    try {
-      // Chama o endpoint real do backend: GET /backend/v1/mhmixx/maestro/status
-      const res = await pb.send('/backend/v1/mhmixx/maestro/status', {
-        method: 'GET',
+    if (!testOpen) return
+    let cancelled = false
+    pb.collection('contacts')
+      .getFullList({ filter: 'active = true', sort: 'name', fields: 'id,name,phone' })
+      .then((recs) => {
+        if (!cancelled)
+          setContacts(
+            recs.map((r) => ({
+              id: r.id,
+              name: String(r.get('name', '')),
+              phone: String(r.get('phone', '')),
+            })),
+          )
       })
-      setTestResult(res)
-    } catch (err: unknown) {
-      setTestError(
-        err instanceof Error
-          ? err.message
-          : 'Falha ao consultar status da integração com o Maestro.',
-      )
-    } finally {
-      setTesting(false)
+      .catch((e) => console.error('Erro ao carregar contatos:', e))
+    return () => {
+      cancelled = true
+    }
+  }, [testOpen])
+
+  const senderPhone = useMemo(() => {
+    const raw = data?.connector_sender_phone || ''
+    if (!raw) return '—'
+    return formatPhoneDisplay(raw) || raw
+  }, [data?.connector_sender_phone])
+
+  const connectorOnline = data?.connector_status === 'online'
+  const waStatus = data?.connector_whatsapp_status || 'desconhecido'
+
+  const waBadge = () => {
+    switch (waStatus) {
+      case 'conectado':
+        return <StatusBadge ok>Conectado</StatusBadge>
+      case 'aguardando_qr':
+        return <StatusBadge>Aguardando QR Code</StatusBadge>
+      case 'inicializando':
+        return <StatusBadge>Inicializando</StatusBadge>
+      case 'desconectado':
+        return <StatusBadge offline>Desconectado</StatusBadge>
+      default:
+        return <StatusBadge offline>Sem informação</StatusBadge>
     }
   }
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!data) return
-
-    setSaving(true)
-    setSaveSuccess(false)
-
+  const handleDownload = async () => {
+    if (downloadBusy) return
+    setDownloadBusy(true)
     try {
-      const payload: Partial<IntegrationData> = {
-        maestro_endpoint: maestroEndpoint.trim(),
-        whatsapp_provider: whatsappProvider,
-        sender_phone: senderPhone.trim(),
-        // Se fornecido novo token, salva
-      }
-      if (maestroToken.trim()) {
-        ;(payload as any).maestro_api_token = maestroToken.trim()
-      }
-
-      await pb.collection('integrations_config').update(data.id, payload)
-      await logAudit('update_integrations', 'integrations_config', data.id, {
-        maestro_endpoint: maestroEndpoint,
-        whatsapp_provider: whatsappProvider,
+      const serverUrl = pb.baseUrl
+      const files = buildConnectorFiles(serverUrl, hasKey ? data!.integration_key : undefined)
+      const blob = await createZip(files)
+      downloadZip(blob, 'mhmixx-conector-whatsapp.zip')
+      await logAudit('download_connector', 'integrations_config', data?.id || '', {
+        files: files.map((f) => f.name),
       })
-      setSaveSuccess(true)
-      setTimeout(() => setSaveSuccess(false), 3000)
-      await fetchConfig()
-    } catch (err: unknown) {
-      alert('Erro ao salvar: ' + (err instanceof Error ? err.message : String(err)))
+    } catch (e) {
+      console.error('Erro ao gerar o pacote do conector:', e)
     } finally {
-      setSaving(false)
+      setDownloadBusy(false)
+    }
+  }
+
+  const handleGenerateKey = async () => {
+    if (keyBusy || !data) return
+    setKeyBusy(true)
+    setKeyMsg(null)
+    try {
+      // A chave em texto puro é gerada no navegador e exibida uma única vez;
+      // o backend guarda apenas o hash SHA-256 (via hook PocketBase).
+      const raw = (crypto.getRandomValues(new Uint8Array(32)) as Uint8Array)
+        .reduce((acc, b) => acc + b.toString(16).padStart(2, '0'), '')
+        .slice(0, 64)
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))
+      const hash = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+      await pb.collection('integrations_config').update(data.id, {
+        integration_key: hash,
+        integration_key_created_at: new Date().toISOString(),
+      })
+      setNewKey(raw)
+      setShowKey(true)
+      setKeyMsg({
+        ok: true,
+        text: 'Nova chave gerada com sucesso. Copie agora — ela não será exibida novamente.',
+      })
+      await logAudit('generate_integration_key', 'integrations_config', data.id, {})
+      await refresh()
+    } catch (e) {
+      setKeyMsg({
+        ok: false,
+        text: 'Erro ao gerar a chave: ' + (e instanceof Error ? e.message : String(e)),
+      })
+    } finally {
+      setKeyBusy(false)
+    }
+  }
+
+  const handleRevokeKey = async () => {
+    if (revokeBusy || !data) return
+    setRevokeBusy(true)
+    try {
+      await pb.collection('integrations_config').update(data.id, {
+        integration_key: '',
+        integration_key_created_at: '',
+        integration_key_rotated_at: new Date().toISOString(),
+      })
+      setNewKey(null)
+      setKeyMsg({
+        ok: true,
+        text: 'Chave de integração revogada. O conector local deixará de autenticar.',
+      })
+      await logAudit('revoke_integration_key', 'integrations_config', data.id, {})
+      await refresh()
+    } catch (e) {
+      setKeyMsg({
+        ok: false,
+        text: 'Erro ao revogar a chave: ' + (e instanceof Error ? e.message : String(e)),
+      })
+    } finally {
+      setRevokeBusy(false)
+      setRevokeOpen(false)
+    }
+  }
+
+  const togglePause = async (pause: boolean) => {
+    if (pauseBusy || !data) return
+    setPauseBusy(true)
+    try {
+      await pb.collection('integrations_config').update(data.id, {
+        sending_paused: pause,
+      })
+      setKeyMsg(null)
+      await logAudit(pause ? 'pause_sending' : 'resume_sending', 'integrations_config', data.id, {})
+      await refresh()
+    } catch (e) {
+      console.error('Erro ao alternar pausa de envios:', e)
+    } finally {
+      setPauseBusy(false)
+      setPauseOpen(false)
+      setResumeOpen(false)
+    }
+  }
+
+  const handleSendTest = async () => {
+    if (testBusy || !testContact) return
+    setTestBusy(true)
+    setTestFeedback(null)
+    try {
+      await pb.send('/backend/v1/mhmixx/connector/test', {
+        method: 'POST',
+        body: { contact_id: testContact, text: testText },
+      })
+      setTestFeedback({
+        ok: true,
+        text: 'Envio de teste registrado! Aguarde o conector local processá-lo.',
+      })
+      // A auditoria do envio de teste é registrada pelo próprio backend (/test).
+      await refresh()
+    } catch (e) {
+      setTestFeedback({
+        ok: false,
+        text: 'Erro no envio de teste: ' + (e instanceof Error ? e.message : String(e)),
+      })
+    } finally {
+      setTestBusy(false)
     }
   }
 
   return (
     <div className="space-y-6">
-      {/* Header com Badge Geral "NÃO CONFIGURADA" em destaque */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#FFFDF8] p-5 rounded-2xl border border-[#BDA3D2]/30 shadow-sm">
+      {/* Cabeçalho */}
+      <div className="bg-[#FFFDF8] p-5 rounded-2xl border border-[#BDA3D2]/30 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-3">
-            <h2 className="text-xl font-bold text-[#302338] flex items-center gap-2">
-              <Workflow className="size-5 text-[#783FA1]" />
-              Integração com Adapta Maestro & WhatsApp
-            </h2>
-            {/* BADGE OBRIGATÓRIA EM DESTAQUE */}
-            <span className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300 shadow-sm">
-              NÃO CONFIGURADA
-            </span>
-          </div>
-          <p className="text-xs text-[#302338]/70 mt-1">
-            Arquitetura preparada para o executor Adapta Maestro via endpoints autenticados e fila
-            idempotente.
+          <h2 className="text-xl font-bold text-[#302338] flex items-center gap-2">
+            <Usb className="size-5 text-[#783FA1]" />
+            Integrações — Conector Local do WhatsApp
+          </h2>
+          <p className="text-xs text-[#302338]/70 mt-0.5">
+            Status do conector Windows, chave de integração, pausa de envios e modo de operação.
           </p>
         </div>
-
         <Button
-          onClick={handleTestConnection}
-          disabled={testing}
-          className="bg-[#783FA1] hover:bg-[#45205F] text-[#FFFDF8] text-xs font-semibold self-start sm:self-auto"
+          variant="outline"
+          size="sm"
+          onClick={refresh}
+          disabled={loading}
+          className="border-[#BDA3D2]/50 text-[#45205F] text-xs self-start sm:self-auto"
         >
-          <RefreshCw className={`size-3.5 mr-1.5 ${testing ? 'animate-spin' : ''}`} />
-          {testing ? 'Testando...' : 'Testar Conexão / Status'}
+          <RefreshCw className={`size-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+          Atualizar status
         </Button>
       </div>
 
-      {testResult && (
-        <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl space-y-2 text-xs">
-          <div className="flex items-center gap-2 font-bold text-emerald-800">
-            <CheckCircle2 className="size-4" />
-            <span>Resposta do Endpoint Maestro (GET /backend/v1/mhmixx/maestro/status):</span>
-          </div>
-          <pre className="p-2 bg-white rounded border border-emerald-200 font-mono overflow-x-auto">
-            {JSON.stringify(testResult, null, 2)}
-          </pre>
+      {loading && !data ? (
+        <div className="flex items-center justify-center p-12">
+          <Loader2 className="size-8 animate-spin text-[#783FA1]" />
         </div>
-      )}
-
-      {testError && (
-        <div className="p-4 bg-red-50 border border-red-200 text-red-800 rounded-xl space-y-1 text-xs">
-          <div className="flex items-center gap-2 font-bold">
-            <AlertCircle className="size-4" />
-            <span>Erro ao testar conexão:</span>
-          </div>
-          <p>{testError}</p>
-        </div>
-      )}
-
-      {/* Seção 1: Configuração do Maestro & Provedor WhatsApp */}
-      <form onSubmit={handleSave} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Coluna 1: Adapta Maestro */}
-        <div className="bg-[#FFFDF8] p-6 rounded-2xl border border-[#BDA3D2]/30 shadow-sm space-y-4">
-          <div className="flex items-center justify-between border-b border-[#BDA3D2]/20 pb-3">
-            <h3 className="font-bold text-sm text-[#45205F] flex items-center gap-2">
-              <Server className="size-4 text-[#783FA1]" />
-              Configuração do Adapta Maestro
-            </h3>
-            <span className="text-[10px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded font-semibold border border-amber-200">
-              Aguardando Homologação
-            </span>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="maestro-endpoint" className="text-xs font-semibold">
-              Endpoint do Maestro (URL do Executor)
-            </Label>
-            <Input
-              id="maestro-endpoint"
-              value={maestroEndpoint}
-              onChange={(e) => setMaestroEndpoint(e.target.value)}
-              placeholder="https://maestro.empresa.com.br/webhook/mhmixx"
-              className="bg-white border-[#BDA3D2]/50 text-xs font-mono"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="maestro-token" className="text-xs font-semibold">
-              Token de API do Maestro (armazenado apenas no backend)
-            </Label>
-            <Input
-              id="maestro-token"
-              type="password"
-              value={maestroToken}
-              onChange={(e) => setMaestroToken(e.target.value)}
-              placeholder="••••••••••••••••••••••••••••••••"
-              className="bg-white border-[#BDA3D2]/50 text-xs font-mono"
-            />
-            <p className="text-[10px] text-[#302338]/60">
-              O token é mantido em segredo estrito no backend e nunca trafega de volta para o
-              cliente.
-            </p>
-          </div>
-
-          <div className="p-3 bg-[#F7F1E5] rounded-xl text-xs space-y-1 border border-[#BDA3D2]/30">
-            <div className="font-semibold text-[#45205F]">Estado da Conexão:</div>
-            <div className="text-[11px] text-[#302338]/70">
-              Status atual: <strong>{data?.connection_status || 'nao_configurada'}</strong>
-            </div>
-            <div className="text-[11px] text-[#302338]/70">
-              Última execução:{' '}
-              {data?.last_execution_at
-                ? new Date(data.last_execution_at).toLocaleString('pt-BR')
-                : 'Nenhuma'}
-            </div>
-            {data?.last_error && (
-              <div className="text-[11px] text-red-600">Último erro: {data.last_error}</div>
-            )}
-          </div>
-        </div>
-
-        {/* Coluna 2: Provedor WhatsApp & Ambiente */}
-        <div className="bg-[#FFFDF8] p-6 rounded-2xl border border-[#BDA3D2]/30 shadow-sm space-y-4">
-          <div className="flex items-center justify-between border-b border-[#BDA3D2]/20 pb-3">
-            <h3 className="font-bold text-sm text-[#45205F] flex items-center gap-2">
-              <MessageCircle className="size-4 text-[#783FA1]" />
-              Provedor WhatsApp & Modo de Execução
-            </h3>
-            <span className="text-[10px] text-gray-600 bg-gray-100 px-2 py-0.5 rounded font-semibold">
-              Sem Disparo Real v0.0.1
-            </span>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="whatsapp-provider" className="text-xs font-semibold">
-              Provedor WhatsApp
-            </Label>
-            <select
-              id="whatsapp-provider"
-              value={whatsappProvider}
-              onChange={(e) => setWhatsappProvider(e.target.value)}
-              className="w-full h-9 rounded-md border border-[#BDA3D2]/50 bg-white px-2 text-xs text-[#302338]"
-            >
-              <option value="evolution_api">Evolution API (WhatsApp Gateway)</option>
-              <option value="z_api">Z-API WhatsApp</option>
-              <option value="meta_cloud">Meta Cloud API Oficial</option>
-              <option value="outro">Outro Conector / Webhook</option>
-            </select>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="sender-phone" className="text-xs font-semibold">
-              Número Remetente Oficial (com DDI e DDD)
-            </Label>
-            <Input
-              id="sender-phone"
-              value={senderPhone}
-              onChange={(e) => setSenderPhone(e.target.value)}
-              placeholder="+55 12 98888-0000"
-              className="bg-white border-[#BDA3D2]/50 text-xs font-mono"
-            />
-          </div>
-
-          {/* Modo de Execução: Produção BLOQUEADO */}
-          <div className="space-y-2 pt-2 border-t border-[#BDA3D2]/20">
-            <Label className="text-xs font-semibold text-[#45205F]">Ambiente de Operação</Label>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="p-3 rounded-xl border border-[#783FA1] bg-[#783FA1]/10 flex items-center gap-2 text-xs font-bold text-[#45205F] cursor-pointer">
-                <input
-                  type="radio"
-                  name="env_mode"
-                  checked={true}
-                  readOnly
-                  className="size-3.5 text-[#783FA1]"
-                />
-                Modo de Testes
-              </label>
-
-              {/* Modo de Produção BLOQUEADO */}
-              <div
-                className="p-3 rounded-xl border border-gray-300 bg-gray-100 flex items-center gap-2 text-xs font-bold text-gray-400 cursor-not-allowed select-none relative"
-                title="Modo de produção bloqueado até homologação da integração com Adapta Maestro e provedor WhatsApp."
-              >
-                <Lock className="size-3.5 text-gray-500" />
-                <span>Modo Produção (Bloqueado)</span>
+      ) : (
+        <>
+          {/* 1) Status do conector local */}
+          <div className="bg-[#FFFDF8] p-6 rounded-2xl border border-[#BDA3D2]/30 shadow-sm space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#BDA3D2]/20 pb-3">
+              <h3 className="font-bold text-sm text-[#45205F] flex items-center gap-2">
+                <Usb className="size-4 text-[#783FA1]" />
+                Conector Local (Windows + whatsapp-web.js)
+              </h3>
+              <div className="flex items-center gap-2">
+                {connectorOnline ? (
+                  <StatusBadge ok>Online</StatusBadge>
+                ) : (
+                  <StatusBadge offline>Offline</StatusBadge>
+                )}
+                {data?.sending_paused ? (
+                  <StatusBadge offline>
+                    <Pause className="size-3" /> Envios pausados
+                  </StatusBadge>
+                ) : null}
               </div>
             </div>
 
-            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2.5 rounded-lg">
-              <strong>Atenção:</strong> O modo de produção está bloqueado até a completa homologação
-              da integração entre a plataforma MHMIXX CONNECT e o executor Adapta Maestro,
-              prevenindo qualquer disparo indesejado ou concorrente.
-            </p>
-          </div>
+            {/* Grade de status */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <StatCard
+                icon={<Usb className="size-3.5" />}
+                label="Conector local"
+                value={
+                  connectorOnline
+                    ? 'Online'
+                    : data?.connector_status === 'offline'
+                      ? 'Offline'
+                      : 'Sem informação'
+                }
+                alert={connectorOnline !== true}
+              />
+              <StatCard
+                icon={<Smartphone className="size-3.5" />}
+                label="Conexão WhatsApp"
+                value={
+                  waStatus === 'conectado'
+                    ? 'Conectado'
+                    : waStatus === 'aguardando_qr'
+                      ? 'Aguardando QR Code'
+                      : waStatus === 'inicializando'
+                        ? 'Inicializando'
+                        : waStatus === 'desconectado'
+                          ? 'Desconectado'
+                          : 'Sem informação'
+                }
+                alert={waStatus !== 'conectado'}
+              />
+              <StatCard
+                icon={<Smartphone className="size-3.5" />}
+                label="Número remetente conectado"
+                value={senderPhone}
+              />
+              <StatCard
+                icon={<Clock className="size-3.5" />}
+                label="Última comunicação (heartbeat)"
+                value={fmtDateTime(data?.connector_heartbeat_at)}
+              />
+              <StatCard
+                icon={<Send className="size-3.5" />}
+                label="Última mensagem enviada"
+                value={
+                  data?.connector_last_message_at
+                    ? `${fmtDateTime(data.connector_last_message_at)} para ${data.connector_last_message_to || '—'}`
+                    : 'Nenhuma'
+                }
+              />
+              <StatCard
+                icon={<CalendarClock className="size-3.5" />}
+                label="Próximo envio programado"
+                value={
+                  queue.nextScheduledAt || data?.connector_next_send_at
+                    ? `${fmtDateTime(queue.nextScheduledAt || data?.connector_next_send_at)}${queue.nextRecipientName ? ` — ${queue.nextRecipientName}` : ''}`
+                    : 'Nenhum'
+                }
+              />
+              <StatCard
+                icon={<Hourglass className="size-3.5" />}
+                label="Mensagens pendentes"
+                value={String(queue.pendingCount)}
+              />
+              <StatCard
+                icon={<AlertTriangle className="size-3.5" />}
+                label="Falhas"
+                value={String(queue.failedCount)}
+                alert={queue.failedCount > 0}
+              />
+            </div>
 
-          <div className="pt-2 flex justify-between items-center">
-            {saveSuccess && (
-              <span className="text-xs text-emerald-700 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="size-3.5" /> Configurações salvas!
-              </span>
+            {waStatus === 'aguardando_qr' && (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2.5 rounded-lg flex items-start gap-1.5">
+                <Info className="size-3.5 mt-0.5 shrink-0" />
+                O conector está aguardando a leitura do QR Code no computador Windows. Abra o
+                WhatsApp no celular → Aparelhos conectados → Conectar aparelho.
+              </p>
             )}
-            <Button
-              type="submit"
-              disabled={saving}
-              className="bg-[#783FA1] hover:bg-[#45205F] text-[#FFFDF8] text-xs font-semibold ml-auto"
+
+            {data?.connector_machine || data?.connector_version ? (
+              <p className="text-[11px] text-[#302338]/60">
+                Máquina: <strong>{data.connector_machine || '—'}</strong> · Versão do conector:{' '}
+                <strong>{data.connector_version || '—'}</strong>
+              </p>
+            ) : null}
+          </div>
+
+          {/* 2) Chave de integração + download + pausa + teste + modo */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* 2a) Chave de integração */}
+            <div className="bg-[#FFFDF8] p-6 rounded-2xl border border-[#BDA3D2]/30 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-[#BDA3D2]/20 pb-3">
+                <h3 className="font-bold text-sm text-[#45205F] flex items-center gap-2">
+                  <KeyRound className="size-4 text-[#783FA1]" />
+                  Chave de integração
+                </h3>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#BDA3D2]/20 text-[#45205F]">
+                  Somente Administrador geral
+                </span>
+              </div>
+
+              <p className="text-xs text-[#302338]/70">
+                A chave autentica o conector local junto ao servidor (header{' '}
+                <code className="font-mono">X-Integration-Key</code>). Ela é armazenada apenas como
+                hash no backend e não pode ser recuperada — se perder, gere outra.
+              </p>
+
+              {newKey ? (
+                <div className="space-y-2">
+                  <Label htmlFor="new-key" className="text-xs font-semibold">
+                    Nova chave (exibida apenas uma vez)
+                  </Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="new-key"
+                      readOnly
+                      value={showKey ? newKey : '•'.repeat(64)}
+                      className="bg-[#F7F1E5] border-[#BDA3D2]/50 text-xs font-mono"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setShowKey((s) => !s)}
+                      aria-label={showKey ? 'Ocultar chave' : 'Mostrar chave'}
+                      className="border-[#BDA3D2]/50 text-[#45205F] px-2.5"
+                    >
+                      {showKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => navigator.clipboard?.writeText(newKey)}
+                      aria-label="Copiar chave"
+                      className="border-[#BDA3D2]/50 text-[#45205F] px-2.5"
+                    >
+                      <Copy className="size-4" />
+                    </Button>
+                  </div>
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2.5 rounded-lg">
+                    Guarde a chave em local seguro. Ela não será exibida novamente após fechar esta
+                    tela.
+                  </p>
+                </div>
+              ) : (
+                <div className="p-3 bg-[#F7F1E5] rounded-xl text-xs border border-[#BDA3D2]/30 text-[#302338]/80">
+                  {hasKey
+                    ? 'Uma chave de integração está ativa. Para trocar, gere uma nova (a anterior deixa de valer).'
+                    : 'Nenhuma chave de integração ativa. Gere uma para que o conector local consiga autenticar.'}
+                </div>
+              )}
+
+              {keyMsg && (
+                <p
+                  className={`text-[11px] p-2.5 rounded-lg border ${
+                    keyMsg.ok
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-red-50 text-red-700 border-red-200'
+                  }`}
+                  role="status"
+                >
+                  {keyMsg.text}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleGenerateKey}
+                  disabled={keyBusy}
+                  className="bg-[#783FA1] hover:bg-[#45205F] text-[#FFFDF8] text-xs font-semibold"
+                >
+                  {keyBusy ? (
+                    <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="size-3.5 mr-1.5" />
+                  )}
+                  {hasKey ? 'Gerar nova chave' : 'Gerar chave'}
+                </Button>
+                {hasKey && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setRevokeOpen(true)}
+                    disabled={revokeBusy}
+                    className="border-red-300 text-red-700 hover:bg-red-50 text-xs font-semibold"
+                  >
+                    <Ban className="size-3.5 mr-1.5" />
+                    Revogar chave
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* 2b) Download do pacote + pausa + teste + modo */}
+            <div className="space-y-6">
+              {/* Download do pacote */}
+              <div className="bg-[#FFFDF8] p-6 rounded-2xl border border-[#BDA3D2]/30 shadow-sm space-y-4">
+                <div className="flex items-center justify-between border-b border-[#BDA3D2]/20 pb-3">
+                  <h3 className="font-bold text-sm text-[#45205F] flex items-center gap-2">
+                    <Download className="size-4 text-[#783FA1]" />
+                    Pacote do conector (Windows)
+                  </h3>
+                </div>
+                <p className="text-xs text-[#302338]/70">
+                  Baixe o ZIP com o conector pronto para Windows (index.js + scripts .bat +
+                  LEIA-ME).
+                  {hasKey
+                    ? ' A chave de integração ativa já vai embutida no pacote (config.json) — não é preciso editar nada.'
+                    : ' Gere a chave de integração antes de baixar, para que o pacote já saia configurado.'}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleDownload}
+                  disabled={downloadBusy}
+                  className="bg-[#783FA1] hover:bg-[#45205F] text-[#FFFDF8] text-xs font-semibold"
+                >
+                  {downloadBusy ? (
+                    <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+                  ) : (
+                    <Download className="size-3.5 mr-1.5" />
+                  )}
+                  Baixar conector (.zip)
+                </Button>
+              </div>
+
+              {/* Pausar/retomar + modo */}
+              <div className="bg-[#FFFDF8] p-6 rounded-2xl border border-[#BDA3D2]/30 shadow-sm space-y-4">
+                <div className="flex items-center justify-between border-b border-[#BDA3D2]/20 pb-3">
+                  <h3 className="font-bold text-sm text-[#45205F] flex items-center gap-2">
+                    <ShieldAlert className="size-4 text-[#783FA1]" />
+                    Envios e modo de operação
+                  </h3>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  {data?.sending_paused ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => setResumeOpen(true)}
+                      disabled={pauseBusy}
+                      className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
+                    >
+                      <Play className="size-3.5 mr-1.5" />
+                      Retomar envios
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setPauseOpen(true)}
+                      disabled={pauseBusy}
+                      className="border-amber-400 text-amber-800 hover:bg-amber-50 text-xs font-semibold"
+                    >
+                      <Pause className="size-3.5 mr-1.5" />
+                      Pausar envios
+                    </Button>
+                  )}
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      setTestFeedback(null)
+                      setTestOpen(true)
+                    }}
+                    disabled={Boolean(data?.sending_paused)}
+                    className="bg-[#783FA1] hover:bg-[#45205F] text-[#FFFDF8] text-xs font-semibold"
+                  >
+                    <FlaskConical className="size-3.5 mr-1.5" />
+                    Enviar mensagem de teste
+                  </Button>
+                </div>
+
+                {/* Alternância de modo */}
+                <div className="space-y-2 pt-2 border-t border-[#BDA3D2]/20">
+                  <Label className="text-xs font-semibold text-[#45205F]">Modo de operação</Label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div
+                      className={`p-3 rounded-xl border flex items-center gap-2 text-xs font-bold ${
+                        data?.sending_mode === 'producao'
+                          ? 'border-gray-300 bg-gray-100 text-gray-400'
+                          : 'border-[#783FA1] bg-[#783FA1]/10 text-[#45205F]'
+                      }`}
+                    >
+                      <FlaskConical className="size-3.5" />
+                      Modo de testes (padrão)
+                    </div>
+                    <div
+                      className="p-3 rounded-xl border border-gray-300 bg-gray-100 flex items-center gap-2 text-xs font-bold text-gray-400 select-none"
+                      title="Bloqueado: será liberado somente após a homologação do conector local no WhatsApp real."
+                    >
+                      <Lock className="size-3.5 text-gray-500" />
+                      Modo de produção (bloqueado)
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2.5 rounded-lg">
+                    No modo de testes, nenhuma mensagem real da fila é enviada — apenas o envio de
+                    teste disparado aqui. O modo de produção permanecerá bloqueado até a completa
+                    homologação da integração com o conector local, prevenindo disparos indesejados.
+                  </p>
+                </div>
+
+                {/* Resumo da fila */}
+                <div className="p-3 bg-[#F7F1E5] rounded-xl border border-[#BDA3D2]/30 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <div>
+                    <div className="text-base font-bold text-[#302338]">{counts.programado}</div>
+                    <div className="text-[10px] text-[#302338]/60 font-semibold">Programadas</div>
+                  </div>
+                  <div>
+                    <div className="text-base font-bold text-[#302338]">{counts.enviado}</div>
+                    <div className="text-[10px] text-[#302338]/60 font-semibold">Enviadas</div>
+                  </div>
+                  <div>
+                    <div className="text-base font-bold text-[#302338]">{counts.entregue}</div>
+                    <div className="text-[10px] text-[#302338]/60 font-semibold">Entregues</div>
+                  </div>
+                  <div>
+                    <div className="text-base font-bold text-red-700">{counts.falhou}</div>
+                    <div className="text-[10px] text-[#302338]/60 font-semibold">Falhas</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 3) Adapta Maestro — seção reduzida e secundária */}
+          <div className="bg-[#FFFDF8] p-6 rounded-2xl border border-[#BDA3D2]/30 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#BDA3D2]/20 pb-3">
+              <h3 className="font-bold text-sm text-[#45205F] flex items-center gap-2">
+                <Workflow className="size-4 text-[#783FA1]" />
+                Adapta Maestro (executor externo)
+              </h3>
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300">
+                NÃO CONFIGURADA
+              </span>
+            </div>
+            <p className="text-xs text-[#302338]/70">
+              Integração reservada para um executor externo (Adapta Maestro). Não é necessária para
+              o funcionamento do conector local do WhatsApp.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 bg-[#F7F1E5] rounded-xl border border-[#BDA3D2]/30">
+                <div className="font-semibold text-[#45205F]">Endpoint</div>
+                <div className="text-[11px] text-[#302338]/70 font-mono break-all">
+                  {data?.maestro_endpoint || 'não configurado'}
+                </div>
+              </div>
+              <div className="p-3 bg-[#F7F1E5] rounded-xl border border-[#BDA3D2]/30">
+                <div className="font-semibold text-[#45205F]">Status da conexão</div>
+                <div className="text-[11px] text-[#302338]/70">
+                  {data?.connection_status || 'nao_configurada'}
+                </div>
+              </div>
+              <div className="p-3 bg-[#F7F1E5] rounded-xl border border-[#BDA3D2]/30">
+                <div className="font-semibold text-[#45205F]">Última execução</div>
+                <div className="text-[11px] text-[#302338]/70">
+                  {fmtDateTime(data?.last_execution_at)}
+                </div>
+              </div>
+            </div>
+            {data?.last_error ? (
+              <p className="text-[11px] text-red-700 bg-red-50 border border-red-200 p-2.5 rounded-lg">
+                Último erro: {data.last_error}
+              </p>
+            ) : null}
+          </div>
+        </>
+      )}
+
+      {/* Confirmação de revogação de chave */}
+      <AlertDialog open={revokeOpen} onOpenChange={setRevokeOpen}>
+        <AlertDialogContent className="bg-[#FFFDF8] border-[#BDA3D2]/40">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-[#302338]">
+              Revogar a chave de integração?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-[#302338]/80">
+              O conector local deixará de autenticar no servidor imediatamente e nenhuma mensagem
+              será enviada até que uma nova chave seja gerada e configurada no computador do
+              conector. Esta ação não pode ser desfeita.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="border-[#BDA3D2]/50 text-[#45205F]">
+              Cancelar
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleRevokeKey}
+              disabled={revokeBusy}
+              className="bg-red-700 hover:bg-red-800 text-white"
             >
-              {saving ? 'Salvando...' : 'Salvar Parâmetros'}
+              {revokeBusy ? (
+                <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+              ) : (
+                <Ban className="size-3.5 mr-1.5" />
+              )}
+              Revogar chave
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Confirmação de pausa */}
+      <AlertDialog open={pauseOpen} onOpenChange={setPauseOpen}>
+        <AlertDialogContent className="bg-[#FFFDF8] border-[#BDA3D2]/40">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-[#302338]">Pausar todos os envios?</AlertDialogTitle>
+            <AlertDialogDescription className="text-[#302338]/80">
+              Nenhuma mensagem — nem mesmo a de teste — será entregue enquanto os envios estiverem
+              pausados. A ação fica registrada na auditoria e pode ser desfeita com "Retomar
+              envios".
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="border-[#BDA3D2]/50 text-[#45205F]">
+              Cancelar
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => togglePause(true)}
+              disabled={pauseBusy}
+              className="bg-amber-600 hover:bg-amber-700 text-white"
+            >
+              {pauseBusy ? (
+                <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+              ) : (
+                <Pause className="size-3.5 mr-1.5" />
+              )}
+              Pausar envios
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Confirmação de retomada */}
+      <AlertDialog open={resumeOpen} onOpenChange={setResumeOpen}>
+        <AlertDialogContent className="bg-[#FFFDF8] border-[#BDA3D2]/40">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-[#302338]">Retomar os envios?</AlertDialogTitle>
+            <AlertDialogDescription className="text-[#302338]/80">
+              O conector voltará a processar a fila normalmente (no modo de testes, apenas mensagens
+              de teste).
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="border-[#BDA3D2]/50 text-[#45205F]">
+              Cancelar
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => togglePause(false)}
+              disabled={pauseBusy}
+              className="bg-emerald-700 hover:bg-emerald-800 text-white"
+            >
+              {pauseBusy ? (
+                <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+              ) : (
+                <Play className="size-3.5 mr-1.5" />
+              )}
+              Retomar envios
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Dialog de envio de teste */}
+      <Dialog open={testOpen} onOpenChange={setTestOpen}>
+        <DialogContent className="bg-[#FFFDF8] border-[#BDA3D2]/40 sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-[#302338] flex items-center gap-2">
+              <FlaskConical className="size-4 text-[#783FA1]" />
+              Enviar mensagem de teste
+            </DialogTitle>
+            <DialogDescription className="text-[#302338]/80">
+              Escolha um destinatário entre os contatos cadastrados. A mensagem entra na fila como
+              teste e é entregue pelo conector local.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="test-contact" className="text-xs font-semibold">
+                Destinatário
+              </Label>
+              <select
+                id="test-contact"
+                value={testContact}
+                onChange={(e) => setTestContact(e.target.value)}
+                className="w-full h-9 rounded-md border border-[#BDA3D2]/50 bg-white px-2 text-xs text-[#302338]"
+              >
+                <option value="">Selecione um contato…</option>
+                {contacts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} — {formatPhoneDisplay(c.phone) || c.phone}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="test-text" className="text-xs font-semibold">
+                Mensagem de teste
+              </Label>
+              <Textarea
+                id="test-text"
+                value={testText}
+                onChange={(e) => setTestText(e.target.value)}
+                rows={3}
+                className="bg-white border-[#BDA3D2]/50 text-xs"
+                maxLength={1000}
+              />
+            </div>
+
+            {testFeedback && (
+              <p
+                role="status"
+                className={`text-[11px] p-2.5 rounded-lg border ${
+                  testFeedback.ok
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-red-50 text-red-700 border-red-200'
+                }`}
+              >
+                {testFeedback.text}
+              </p>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setTestOpen(false)}
+              className="border-[#BDA3D2]/50 text-[#45205F] text-xs"
+            >
+              Fechar
             </Button>
-          </div>
-        </div>
-      </form>
-
-      {/* Documentação Técnica dos Endpoints para o Maestro */}
-      <div className="bg-[#FFFDF8] p-6 rounded-2xl border border-[#BDA3D2]/30 shadow-sm space-y-4">
-        <div className="flex items-center justify-between border-b border-[#BDA3D2]/20 pb-3">
-          <h3 className="font-bold text-sm text-[#45205F] flex items-center gap-2">
-            <FileCode className="size-4 text-[#783FA1]" />
-            Documentação Técnica da API MHMIXX CONNECT (Para o Maestro)
-          </h3>
-          <span className="text-xs font-mono bg-[#BDA3D2]/20 text-[#45205F] px-2 py-0.5 rounded">
-            Auth: Bearer Token / Session
-          </span>
-        </div>
-
-        <p className="text-xs text-[#302338]/80 leading-relaxed">
-          Os endpoints abaixo foram criados e disponibilizados no backend para que o executor Adapta
-          Maestro possa consultar, reservar atomicamente e registrar a confirmação dos disparos:
-        </p>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
-          <div className="p-3 bg-[#F7F1E5] rounded-xl border border-[#BDA3D2]/30 space-y-1.5">
-            <div className="flex items-center justify-between font-bold text-[#45205F]">
-              <span>GET /backend/v1/mhmixx/maestro/status</span>
-              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded font-sans">
-                Disponível
-              </span>
-            </div>
-            <p className="text-[11px] font-sans text-[#302338]/70">
-              Consulta a saúde da integração, fuso horário (America/Sao_Paulo) e status geral.
-            </p>
-          </div>
-
-          <div className="p-3 bg-[#F7F1E5] rounded-xl border border-[#BDA3D2]/30 space-y-1.5">
-            <div className="flex items-center justify-between font-bold text-[#45205F]">
-              <span>GET /backend/v1/mhmixx/maestro/pending</span>
-              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded font-sans">
-                Disponível
-              </span>
-            </div>
-            <p className="text-[11px] font-sans text-[#302338]/70">
-              Retorna mensagens com status "pendente" ou "programado" com snapshot do conteúdo.
-            </p>
-          </div>
-
-          <div className="p-3 bg-[#F7F1E5] rounded-xl border border-[#BDA3D2]/30 space-y-1.5">
-            <div className="flex items-center justify-between font-bold text-[#45205F]">
-              <span>POST /backend/v1/mhmixx/maestro/reserve</span>
-              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded font-sans">
-                Atômico
-              </span>
-            </div>
-            <p className="text-[11px] font-sans text-[#302338]/70">
-              Reserva atomicamente 1 item da fila (status para processando) evitando concorrência
-              entre workers.
-            </p>
-          </div>
-
-          <div className="p-3 bg-[#F7F1E5] rounded-xl border border-[#BDA3D2]/30 space-y-1.5">
-            <div className="flex items-center justify-between font-bold text-[#45205F]">
-              <span>POST /backend/v1/mhmixx/maestro/result</span>
-              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded font-sans">
-                Idempotente
-              </span>
-            </div>
-            <p className="text-[11px] font-sans text-[#302338]/70">
-              Registra confirmação do provedor (`aceito`, `enviado`, `entregue` ou `falhou`) com
-              histórico de tentativas.
-            </p>
-          </div>
-        </div>
-      </div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleSendTest}
+              disabled={testBusy || !testContact}
+              className="bg-[#783FA1] hover:bg-[#45205F] text-[#FFFDF8] text-xs font-semibold"
+            >
+              {testBusy ? (
+                <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+              ) : (
+                <Send className="size-3.5 mr-1.5" />
+              )}
+              Enviar teste
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

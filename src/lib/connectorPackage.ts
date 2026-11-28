@@ -8,7 +8,7 @@ export interface ConnectorFile {
   content: string
 }
 
-export function buildConnectorFiles(serverUrl: string): ConnectorFile[] {
+export function buildConnectorFiles(serverUrl: string, integrationKey?: string): ConnectorFile[] {
   const url = serverUrl.replace(/\/+$/, '')
   const q = (s: string) => s // placeholder p/ aspas simples
 
@@ -334,6 +334,22 @@ process.on('unhandledRejection', (r) => console.warn('Promessa rejeitada:', r &&
 main().catch((e) => { console.error('Erro fatal:', e); process.exit(1) })
 `
 
+  // Quando a chave de integração ativa é conhecida no momento do download, ela é
+  // embutida como config.json no pacote: o administrador NÃO precisa editar
+  // nenhum arquivo — o conector já nasce configurado (URL + chave).
+  const configJson = integrationKey
+    ? JSON.stringify(
+        {
+          server_url: url,
+          integration_key: integrationKey,
+          poll_interval_ms: 60000,
+          heartbeat_ms: 60000,
+        },
+        null,
+        2,
+      ) + '\n'
+    : null
+
   const packageJson = `{
   "name": "mhmixx-connector",
   "version": "0.0.2",
@@ -522,7 +538,10 @@ no SQL Server nem no IIS).
    localmente no arquivo \`config.json\`, que nunca é enviado para ninguém):
    - **URL do servidor** — ex.: ${q(url)}
    - **Chave de integração** — gerada na tela **Integrações** do painel MHMIXX CONNECT
-     (menu Integrações → botão "Gerar chave"). Visível apenas para o Administrador Geral.
+  (menu Integrações → botão "Gerar chave"). Visível apenas para o Administrador Geral.
+ > Se o pacote foi baixado pelo botão **"Baixar conector (.zip)"** na tela Integrações,
+ > o arquivo \`config.json\` já vem pronto dentro do ZIP (com a chave embutida) e o
+ > conector **não pergunta nada** na primeira execução.
 5. Um **QR Code** vai aparecer no terminal. No celular, abra **WhatsApp → Aparelhos
    conectados → Conectar aparelho** e aponte a câmera para o QR Code.
 6. Quando aparecer "WhatsApp conectado!", está pronto.
@@ -580,13 +599,17 @@ sessão do WhatsApp deve ser única por número remetente.
 - Nenhum mecanismo para contornar bloqueios do WhatsApp é incluído.
 `
 
-  return [
-    { name: 'index.js', content: indexJs },
+  const files: ConnectorFile[] = [{ name: 'index.js', content: indexJs }]
+  if (configJson !== null) {
+    files.push({ name: 'config.json', content: configJson })
+  }
+  files.push(
     { name: 'package.json', content: packageJson },
     { name: 'Instalar.bat', content: installBat },
     { name: 'Iniciar.bat', content: startBat },
     { name: 'Parar.bat', content: stopBat },
     { name: 'Configurar-Inicio-Automatico.bat', content: autoStartBat },
     { name: 'LEIA-ME.txt', content: readme },
-  ]
+  )
+  return files
 }
