@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-27T19:17:56.744Z",
+  "generatedAt": "2026-11-28T12:46:15.680Z",
   "collections": [
     {
       "name": "users",
@@ -674,6 +674,24 @@
           "required": false,
           "system": false,
           "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "is_test",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "reserved_until",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "wa_message_id",
+          "type": "text",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": [
@@ -767,6 +785,123 @@
           "required": false,
           "system": false,
           "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "integration_key",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "integration_key_created_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "integration_key_rotated_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "sending_paused",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "sending_mode",
+          "type": "select",
+          "required": false,
+          "system": false,
+          "selectValues": ["testes", "producao"]
+        },
+        {
+          "name": "sending_enabled_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "sending_enabled_by",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connector_heartbeat_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connector_status",
+          "type": "select",
+          "required": false,
+          "system": false,
+          "selectValues": ["online", "offline", "desconhecido"]
+        },
+        {
+          "name": "connector_version",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connector_machine",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connector_last_message_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connector_last_message_to",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connector_next_send_at",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connector_pending_count",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connector_failed_count",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "connector_whatsapp_status",
+          "type": "select",
+          "required": false,
+          "system": false,
+          "selectValues": [
+            "conectado",
+            "aguardando_qr",
+            "desconectado",
+            "inicializando",
+            "desconhecido"
+          ]
+        },
+        {
+          "name": "connector_sender_phone",
+          "type": "text",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": ["CREATE UNIQUE INDEX idx_integrations_key ON integrations_config (key)"]

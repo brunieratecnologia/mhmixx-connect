@@ -1,0 +1,713 @@
+/// <reference path="../pb_data/types.d.ts" />
+/**
+ * MHMIXX CONNECT v0.0.2 — Conector local Windows (whatsapp-web.js)
+ *
+ * Todas as funções são INLINE dentro de cada callback: o JSVM do PocketBase
+ * executa callbacks em um pool separado, sem acesso a declarações top-level.
+ *
+ * Endpoints autenticados por chave de integração (header X-Integration-Key):
+ *   GET  /backend/v1/mhmixx/connector/pending
+ *   POST /backend/v1/mhmixx/connector/reserve
+ *   POST /backend/v1/mhmixx/connector/result
+ *   POST /backend/v1/mhmixx/connector/heartbeat
+ *   POST /backend/v1/mhmixx/connector/test (autenticado como usuário do painel)
+ *
+ * Job agendado nativo (cronAdd "* * * * *") materializa agendamentos ativos na
+ * fila no fuso America/Sao_Paulo, com idempotência por idempotency_key.
+ *
+ * Homologação: envios reais bloqueados enquanto sending_mode === 'testes';
+ * o envio de teste é sempre permitido. Resultado indeterminado nunca é
+ * reprocessado automaticamente; enviado/entregue exigem ack real da biblioteca.
+ */
+
+// ---------------------------------------------------------------------------
+// 1) Cron — materialização de agendamentos ativos na fila (a cada minuto)
+// ---------------------------------------------------------------------------
+
+cronAdd('materialize_schedules', '* * * * *', () => {
+  const TZ = 'America/Sao_Paulo'
+  const app = $app
+
+  // "YYYY-MM-DD HH:MM:SS" no fuso de São Paulo
+  const spNow = (date) => {
+    const p = {}
+    for (const part of new Intl.DateTimeFormat('en-CA', {
+      timeZone: TZ,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(date)) {
+      if (part.type !== 'literal') p[part.type] = part.value
+    }
+    if (p.hour === '24') p.hour = '00'
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
+  }
+
+  // Converte "YYYY-MM-DD HH:MM:SS" em São Paulo para o instante UTC (UTC-3 fixo).
+  const spToUtc = (dateStr) => {
+    const m = String(dateStr)
+      .slice(0, 19)
+      .match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/)
+    if (!m) return null
+    return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) + 3 * 3600000)
+  }
+
+  const parseUtc = (value) => {
+    if (!value) return null
+    const d = new Date(String(value).replace(' ', 'T').replace(/Z$/, '') + 'Z')
+    return isNaN(d.getTime()) ? null : d
+  }
+
+  try {
+    const nowSp = spNow(new Date())
+    const today = nowSp.slice(0, 10)
+
+    let schedules = []
+    try {
+      schedules = app.findRecordsByFilter(
+        'schedules',
+        'active = true && start_date <= "' + today + '"',
+        '-created',
+        500,
+        0,
+      )
+    } catch (err) {
+      console.warn('connector cron: falha ao listar agendamentos:', err)
+      return
+    }
+
+    for (const sched of schedules) {
+      const endDate = sched.getString('end_date', '')
+      if (endDate && endDate < today) continue
+
+      const freq = sched.getString('frequency', 'diario')
+      const weekdays = sched.get('weekdays') || []
+      if (freq === 'unico' && sched.getString('start_date', '') !== today) continue
+
+      if (freq === 'semanal') {
+        const wdShort = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short' })
+          .format(new Date())
+          .slice(0, 2)
+        const wdMap = { Su: 0, Mo: 1, Tu: 2, We: 3, Th: 4, Fr: 5, Sa: 6 }
+        if (!(weekdays || []).includes(wdMap[wdShort])) continue
+      }
+
+      let timesRecords = []
+      try {
+        timesRecords = app.findRecordsByFilter(
+          'schedule_times',
+          'schedule = "' + sched.id + '"',
+          'time',
+          100,
+          0,
+        )
+      } catch (_) {}
+      if (!timesRecords.length) continue
+
+      let message = null
+      try {
+        message = app.findRecordById('messages', sched.getString('message', ''))
+      } catch (_) {}
+      if (!message || !message.getBool('active', true)) continue
+
+      let recips = []
+      try {
+        recips = app.findRecordsByFilter(
+          'schedule_recipients',
+          'schedule = "' + sched.id + '"',
+          '',
+          500,
+          0,
+        )
+      } catch (_) {}
+      if (!recips.length) continue
+
+      // Resolve destinatários finais: contato direto, contatos do setor e da unidade.
+      const contactIds = []
+      const seen = {}
+      const push = (id) => {
+        if (id && !seen[id]) {
+          seen[id] = true
+          contactIds.push(id)
+        }
+      }
+      const sectorIds = []
+      const unitIds = []
+      for (const r of recips) {
+        const type = r.getString('recipient_type', 'contact')
+        if (type === 'contact') push(r.getString('contact', ''))
+        else if (type === 'sector' && r.getString('sector', ''))
+          sectorIds.push(r.getString('sector', ''))
+        else if (type === 'unit' && r.getString('unit', '')) unitIds.push(r.getString('unit', ''))
+      }
+      for (const sid of sectorIds) {
+        let sector = null
+        try {
+          sector = app.findRecordById('sectors', sid)
+        } catch (_) {}
+        if (!sector || !sector.getBool('active', true)) continue
+        let contacts = []
+        try {
+          contacts = app.findRecordsByFilter(
+            'contacts',
+            'sector = "' + sid + '" && active = true',
+            '',
+            500,
+            0,
+          )
+        } catch (_) {}
+        for (const c of contacts) push(c.id)
+      }
+      for (const uid of unitIds) {
+        let unit = null
+        try {
+          unit = app.findRecordById('units', uid)
+        } catch (_) {}
+        if (!unit || !unit.getBool('active', true)) continue
+        let contacts = []
+        try {
+          contacts = app.findRecordsByFilter(
+            'contacts',
+            'unit = "' + uid + '" && active = true',
+            '',
+            500,
+            0,
+          )
+        } catch (_) {}
+        for (const c of contacts) push(c.id)
+      }
+      if (!contactIds.length) continue
+
+      const hours = {}
+      for (const tr of timesRecords) {
+        const hm = tr.getString('time', '').slice(0, 5)
+        if (/^\d{2}:\d{2}$/.test(hm)) hours[hm] = true
+      }
+
+      for (const hm of Object.keys(hours)) {
+        const scheduledAt = `${today} ${hm}:00`
+        const schedUtc = spToUtc(scheduledAt)
+        if (!schedUtc) continue
+        // Janela de tolerância: materializa ocorrências atrasadas há menos de 24h.
+        const ageMinutes = (Date.now() - schedUtc.getTime()) / 60000
+        if (ageMinutes < -1 || ageMinutes > 1440) continue
+
+        for (const contactId of contactIds) {
+          let contact = null
+          try {
+            contact = app.findRecordById('contacts', contactId)
+          } catch (_) {}
+          if (!contact || !contact.getBool('active', true)) continue
+
+          const idempotencyKey =
+            'sched_' + sched.id + '_' + contactId + '_' + scheduledAt.replace(/[^0-9]/g, '')
+
+          // Idempotência: checagem defensiva + índice unique em idempotency_key.
+          try {
+            app.findFirstRecordByFilter('queue_items', 'idempotency_key = "' + idempotencyKey + '"')
+            continue // já materializada
+          } catch (_) {}
+
+          const rec = new Record(app.findCollectionByNameOrId('queue_items'))
+          rec.set('schedule', sched.id)
+          rec.set('message', sched.getString('message', ''))
+          rec.set('contact', contactId)
+          rec.set('recipient_name', contact.getString('name', ''))
+          rec.set('recipient_phone', contact.getString('phone', ''))
+          rec.set('unit', contact.getString('unit', ''))
+          rec.set('sector', contact.getString('sector', ''))
+          rec.set('message_title', message.getString('title', ''))
+          rec.set('content_snapshot', message.getString('content', ''))
+          rec.set('scheduled_at', scheduledAt)
+          rec.set('status', 'programado')
+          rec.set('attempts', 0)
+          rec.set('max_attempts', 3)
+          rec.set('is_test', false)
+          rec.set('idempotency_key', idempotencyKey)
+          try {
+            app.save(rec)
+          } catch (saveErr) {
+            // Corrida com a geração no painel: índice unique — ignora duplicados.
+            if (!String(saveErr).includes('UNIQUE')) {
+              console.warn('connector cron: falha ao materializar ocorrência:', saveErr)
+            }
+          }
+        }
+      }
+    }
+
+    // Telemetria + verificação de heartbeat do conector local.
+    let cfg = null
+    try {
+      cfg = app.findFirstRecordByData('integrations_config', 'key', 'main')
+    } catch (_) {}
+    if (cfg) {
+      let pending = 0
+      let failed = 0
+      let nextSend = ''
+      try {
+        pending = app.countRecords('queue_items', "status = 'programado' || status = 'processando'")
+      } catch (_) {}
+      try {
+        failed = app.countRecords('queue_items', "status = 'falhou'")
+      } catch (_) {}
+      try {
+        const upcoming = app.findRecordsByFilter(
+          'queue_items',
+          "status = 'programado'",
+          'scheduled_at',
+          1,
+          0,
+        )
+        if (upcoming.length) nextSend = upcoming[0].getString('scheduled_at', '')
+      } catch (_) {}
+      cfg.set('connector_pending_count', pending)
+      cfg.set('connector_failed_count', failed)
+      cfg.set('connector_next_send_at', nextSend)
+
+      // Marca conector offline se o heartbeat passou de 5 minutos.
+      const hb = parseUtc(cfg.getString('connector_heartbeat_at', ''))
+      if (
+        cfg.getString('connector_status', '') === 'online' &&
+        (!hb || Date.now() - hb.getTime() > 5 * 60000)
+      ) {
+        cfg.set('connector_status', 'offline')
+        if (cfg.getString('connector_whatsapp_status', '') === 'conectado') {
+          cfg.set('connector_whatsapp_status', 'desconectado')
+        }
+      }
+      app.save(cfg)
+    }
+  } catch (err) {
+    console.warn('connector cron error:', err)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 2) GET /pending — fila pendente para o conector local
+// ---------------------------------------------------------------------------
+
+routerAdd(
+  'GET',
+  '/backend/v1/mhmixx/connector/pending',
+  (e) => {
+    const headers = e.requestInfo().headers || {}
+    const provided = headers['x-integration-key'] || headers['X-Integration-Key'] || ''
+    let cfg = null
+    try {
+      cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
+    } catch (_) {}
+    if (!cfg || !provided || !cfg.getString('integration_key', '')) {
+      return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+    }
+    const stored = cfg.getString('integration_key', '')
+    if (stored !== provided && $security.sha256(provided) !== stored) {
+      return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+    }
+
+    const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
+
+    // Reservas expiradas voltam para 'programado' (lock de processamento).
+    try {
+      const stuck = e.app.findRecordsByFilter(
+        'queue_items',
+        "status = 'processando' && reserved_until != ''",
+        '',
+        100,
+        0,
+      )
+      for (const s of stuck) {
+        let until = null
+        const raw = s.getString('reserved_until', '')
+        if (raw) {
+          const d = new Date(String(raw).replace(' ', 'T').replace(/Z$/, '') + 'Z')
+          if (!isNaN(d.getTime())) until = d
+        }
+        if (until && Date.now() > until.getTime() + 60000) {
+          s.set('status', 'programado')
+          s.set('reserved_until', '')
+          e.app.save(s)
+        }
+      }
+    } catch (_) {}
+
+    // "Agora" no fuso de São Paulo (UTC-3 fixo) como corte da fila.
+    const p = {}
+    for (const part of new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date())) {
+      if (part.type !== 'literal') p[part.type] = part.value
+    }
+    if (p.hour === '24') p.hour = '00'
+    const cutoff = `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
+
+    const items = e.app.findRecordsByFilter(
+      'queue_items',
+      'status = "programado" && is_test = false && scheduled_at <= "' + cutoff + '"',
+      'scheduled_at',
+      50,
+      0,
+    )
+    const out = items.map((r) => ({
+      id: r.id,
+      recipient_name: r.getString('recipient_name', ''),
+      recipient_phone: r.getString('recipient_phone', ''),
+      message_title: r.getString('message_title', ''),
+      content: r.getString('content_snapshot', ''),
+      scheduled_at: r.getString('scheduled_at', ''),
+      attempts: r.getInt('attempts', 0),
+      max_attempts: r.getInt('max_attempts', 3),
+    }))
+    return e.json(200, {
+      items: out,
+      sending_paused: cfg.getBool('sending_paused'),
+      sending_mode: cfg.getString('sending_mode', 'testes'),
+      server_time: nowIso(),
+    })
+  },
+  // Sem requireAuth: a chave de integração é a credencial do conector.
+)
+
+// ---------------------------------------------------------------------------
+// 3) POST /reserve — reserva atômica e idempotente de uma mensagem
+// ---------------------------------------------------------------------------
+
+routerAdd('POST', '/backend/v1/mhmixx/connector/reserve', (e) => {
+  const headers = e.requestInfo().headers || {}
+  const provided = headers['x-integration-key'] || headers['X-Integration-Key'] || ''
+  let cfg = null
+  try {
+    cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
+  } catch (_) {}
+  if (!cfg || !provided || !cfg.getString('integration_key', '')) {
+    return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+  }
+  const storedKey = cfg.getString('integration_key', '')
+  if (storedKey !== provided && $security.sha256(provided) !== storedKey) {
+    return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+  }
+
+  const body = e.requestInfo().body || {}
+  const id = String(body.id || '')
+  if (!id) return e.json(400, { error: 'id é obrigatório.' })
+
+  if (cfg.getBool('sending_paused')) {
+    return e.json(409, { error: 'Envios pausados globalmente pelo administrador.' })
+  }
+  if (cfg.getString('sending_mode', 'testes') !== 'producao') {
+    return e.json(409, {
+      error: 'Modo de testes: envios reais bloqueados. Ative o modo de envio na tela Integrações.',
+    })
+  }
+
+  let rec = null
+  try {
+    rec = e.app.findRecordById('queue_items', id)
+  } catch (_) {
+    return e.json(404, { error: 'Mensagem não encontrada.' })
+  }
+  if (rec.getString('status') !== 'programado') {
+    return e.json(409, {
+      error: 'Mensagem não está mais disponível (status: ' + rec.getString('status', '') + ').',
+    })
+  }
+
+  // Reserva atômica com lock de 10 minutos (expira e volta para a fila).
+  const lockUntil =
+    new Date(Date.now() + 10 * 60000).toISOString().replace('T', ' ').replace('Z', '') + 'Z'
+  rec.set('status', 'processando')
+  rec.set('reserved_until', lockUntil)
+  rec.set('attempts', rec.getInt('attempts', 0) + 1)
+  rec.set('last_error', '')
+  try {
+    e.app.save(rec)
+  } catch (err) {
+    return e.json(409, { error: 'Não foi possível reservar a mensagem (concorrência).' })
+  }
+
+  return e.json(200, {
+    id: rec.id,
+    recipient_name: rec.getString('recipient_name', ''),
+    recipient_phone: rec.getString('recipient_phone', ''),
+    message_title: rec.getString('message_title', ''),
+    content: rec.getString('content_snapshot', ''),
+    scheduled_at: rec.getString('scheduled_at', ''),
+    lock_until: lockUntil,
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 4) POST /result — registro do resultado da tentativa (ack real obrigatório)
+// ---------------------------------------------------------------------------
+
+routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
+  const headers = e.requestInfo().headers || {}
+  const provided = headers['x-integration-key'] || headers['X-Integration-Key'] || ''
+  let cfg = null
+  try {
+    cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
+  } catch (_) {}
+  if (!cfg || !provided || !cfg.getString('integration_key', '')) {
+    return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+  }
+  const storedKey = cfg.getString('integration_key', '')
+  if (storedKey !== provided && $security.sha256(provided) !== storedKey) {
+    return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+  }
+
+  const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
+  const body = e.requestInfo().body || {}
+  const id = String(body.id || '')
+  const outcome = String(body.outcome || '')
+  const waMessageId = String(body.wa_message_id || '')
+  const errorText = String(body.error || '').slice(0, 500)
+  if (!id || !['enviado', 'entregue', 'falhou', 'indeterminado'].includes(outcome)) {
+    return e.json(400, {
+      error: 'id e outcome (enviado|entregue|falhou|indeterminado) são obrigatórios.',
+    })
+  }
+
+  // Ack real obrigatório: enviado/entregue exigem o ID da mensagem da biblioteca.
+  if ((outcome === 'enviado' || outcome === 'entregue') && !waMessageId) {
+    return e.json(400, {
+      error: 'wa_message_id (ack real da biblioteca) é obrigatório para enviado/entregue.',
+    })
+  }
+
+  let rec = null
+  try {
+    rec = e.app.findRecordById('queue_items', id)
+  } catch (_) {
+    return e.json(404, { error: 'Mensagem não encontrada.' })
+  }
+  if (rec.getString('status') === 'cancelado') {
+    return e.json(200, { ok: true, ignored: true })
+  }
+
+  const attempts = rec.getInt('attempts', 0)
+  const maxAttempts = rec.getInt('max_attempts', 3)
+  let log = rec.get('execution_log')
+  const entry = { at: nowIso(), outcome, wa_message_id: waMessageId, error: errorText }
+  if (Array.isArray(log)) {
+    log.push(entry)
+    rec.set('execution_log', log)
+  } else {
+    rec.set('execution_log', [entry])
+  }
+
+  if (outcome === 'indeterminado') {
+    // Nunca reenviar automaticamente: fica em 'processando' para revisão manual.
+    rec.set('status', 'processando')
+    rec.set('last_error', errorText || 'Resultado indeterminado reportado pelo conector.')
+    rec.set('reserved_until', '')
+    e.app.save(rec)
+    return e.json(200, { ok: true, status: 'processando' })
+  }
+
+  if (outcome === 'falhou') {
+    rec.set('last_error', errorText || 'Falha reportada pelo conector.')
+    if (attempts >= maxAttempts) {
+      rec.set('status', 'falhou')
+    } else {
+      rec.set('status', 'programado') // nova tentativa (apenas falha explícita)
+    }
+    rec.set('reserved_until', '')
+    e.app.save(rec)
+    return e.json(200, { ok: true, status: rec.getString('status', '') })
+  }
+
+  // enviado / entregue — somente com ack real (wa_message_id validado acima).
+  rec.set('wa_message_id', waMessageId)
+  rec.set('last_error', '')
+  rec.set('reserved_until', '')
+  if (!rec.getString('sent_at', '')) rec.set('sent_at', nowIso())
+  if (outcome === 'entregue') {
+    rec.set('status', 'entregue')
+    rec.set('delivered_at', nowIso())
+  } else {
+    rec.set('status', 'enviado')
+  }
+  e.app.save(rec)
+
+  // Telemetria: última mensagem enviada.
+  try {
+    const cfgRec = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
+    cfgRec.set('connector_last_message_at', nowIso())
+    cfgRec.set('connector_last_message_to', rec.getString('recipient_phone', ''))
+    e.app.save(cfgRec)
+  } catch (_) {}
+
+  return e.json(200, { ok: true, status: rec.getString('status', '') })
+})
+
+// ---------------------------------------------------------------------------
+// 5) POST /heartbeat — status do conector e da conexão WhatsApp
+// ---------------------------------------------------------------------------
+
+routerAdd('POST', '/backend/v1/mhmixx/connector/heartbeat', (e) => {
+  const headers = e.requestInfo().headers || {}
+  const provided = headers['x-integration-key'] || headers['X-Integration-Key'] || ''
+  let cfg = null
+  try {
+    cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
+  } catch (_) {}
+  if (!cfg || !provided || !cfg.getString('integration_key', '')) {
+    return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+  }
+  const storedKey = cfg.getString('integration_key', '')
+  if (storedKey !== provided && $security.sha256(provided) !== storedKey) {
+    return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+  }
+
+  const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
+  const body = e.requestInfo().body || {}
+  const waStatus = String(body.whatsapp_status || '')
+  const allowed = ['conectado', 'aguardando_qr', 'desconectado', 'inicializando']
+
+  cfg.set('connector_heartbeat_at', nowIso())
+  cfg.set('connector_status', 'online')
+  if (allowed.includes(waStatus)) cfg.set('connector_whatsapp_status', waStatus)
+  if (body.machine) cfg.set('connector_machine', String(body.machine).slice(0, 120))
+  if (body.version) cfg.set('connector_version', String(body.version).slice(0, 40))
+  if (waStatus === 'conectado' && body.sender_phone) {
+    cfg.set('connector_sender_phone', String(body.sender_phone).slice(0, 40))
+  }
+
+  let pending = 0
+  let failed = 0
+  let nextSend = ''
+  try {
+    pending = e.app.countRecords('queue_items', "status = 'programado' || status = 'processando'")
+  } catch (_) {}
+  try {
+    failed = e.app.countRecords('queue_items', "status = 'falhou'")
+  } catch (_) {}
+  try {
+    const upcoming = e.app.findRecordsByFilter(
+      'queue_items',
+      "status = 'programado'",
+      'scheduled_at',
+      1,
+      0,
+    )
+    if (upcoming.length) nextSend = upcoming[0].getString('scheduled_at', '')
+  } catch (_) {}
+  cfg.set('connector_pending_count', pending)
+  cfg.set('connector_failed_count', failed)
+  cfg.set('connector_next_send_at', nextSend)
+  e.app.save(cfg)
+
+  return e.json(200, {
+    ok: true,
+    sending_paused: cfg.getBool('sending_paused'),
+    sending_mode: cfg.getString('sending_mode', 'testes'),
+    server_time: nowIso(),
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 6) POST /test — envio de teste (usuário autenticado, apenas admin_geral)
+// ---------------------------------------------------------------------------
+
+routerAdd(
+  'POST',
+  '/backend/v1/mhmixx/connector/test',
+  (e) => {
+    if (!e.auth) return e.json(401, { error: 'Autenticação necessária.' })
+    if (e.auth.getString('profile', '') !== 'admin_geral') {
+      return e.json(403, { error: 'Apenas o Administrador geral pode enviar mensagem de teste.' })
+    }
+
+    const p = {}
+    for (const part of new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date())) {
+      if (part.type !== 'literal') p[part.type] = part.value
+    }
+    if (p.hour === '24') p.hour = '00'
+    const nowSp = `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
+
+    let cfg = null
+    try {
+      cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
+    } catch (_) {}
+    if (!cfg) return e.json(500, { error: 'Configuração de integração ausente.' })
+    if (!cfg.getString('integration_key', '')) {
+      return e.json(400, {
+        error: 'Gere a chave de integração antes de enviar uma mensagem de teste.',
+      })
+    }
+
+    const body = e.requestInfo().body || {}
+    const contactId = String(body.contact_id || '')
+    if (!contactId) return e.json(400, { error: 'contact_id é obrigatório.' })
+
+    let contact = null
+    try {
+      contact = e.app.findRecordById('contacts', contactId)
+    } catch (_) {
+      return e.json(404, { error: 'Contato não encontrado.' })
+    }
+
+    const testText = String(
+      body.text ||
+        'MHMIXX CONNECT v0.0.2 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
+    ).slice(0, 1000)
+
+    const rec = new Record(e.app.findCollectionByNameOrId('queue_items'))
+    rec.set('recipient_name', contact.getString('name', ''))
+    rec.set('recipient_phone', contact.getString('phone', ''))
+    rec.set('unit', contact.getString('unit', ''))
+    rec.set('sector', contact.getString('sector', ''))
+    rec.set('message_title', '[TESTE] Conector local WhatsApp')
+    rec.set('content_snapshot', testText)
+    rec.set('scheduled_at', nowSp)
+    rec.set('status', 'programado')
+    rec.set('attempts', 0)
+    rec.set('max_attempts', 1)
+    rec.set('is_test', true)
+    rec.set('idempotency_key', 'test_' + Date.now() + '_' + $security.randomString(6))
+    e.app.save(rec)
+
+    // Auditoria server-side do envio de teste.
+    try {
+      const audit = new Record(e.app.findCollectionByNameOrId('audit_logs'))
+      audit.set('user', e.auth.id)
+      audit.set('user_email', e.auth.getString('email', ''))
+      audit.set('action', 'test_send')
+      audit.set('entity', 'queue_items')
+      audit.set('entity_id', rec.id)
+      audit.set('details', {
+        contact: contact.getString('name', ''),
+        phone: contact.getString('phone', ''),
+        text: testText,
+      })
+      e.app.save(audit)
+    } catch (_) {}
+
+    return e.json(200, {
+      ok: true,
+      queue_item_id: rec.id,
+      note: 'O envio de teste é despachado mesmo no modo de testes. Aguarde o conector local processá-lo.',
+    })
+  },
+  $apis.requireAuth(),
+)
