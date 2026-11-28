@@ -1,4 +1,7 @@
-// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.2.
+// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.3.
+// v0.0.3: Instalar.bat baixa o Chrome do Puppeteer (npx puppeteer browsers install
+// chrome) — sem isso o conector falhava com "Could not find Chrome"; o index.js
+// tem rede de segurança (ensureChrome) e diagnóstico claro de chave (401 x ausente).
 // Espelha a validação do pacote, mas usando o runner de testes do projeto:
 //  - NENHUM parêntese em linha de echo nem bloco multilinha if/for (a causa real
 //    de ". foi inesperado neste momento." — parênteses em `for /f ... in ('cmd')`
@@ -102,6 +105,32 @@ describe('pacote do conector — scripts .bat', () => {
     expect(
       lines.some((l) => l.includes('[ERRO] O conector foi encerrado de forma inesperada.')),
     ).toBe(true)
+  })
+
+  it('Instalar.bat: baixa o Chrome do Puppeteer com feedback na tela e no log', () => {
+    const lines = batLines('Instalar.bat', files.find((f) => f.name === 'Instalar.bat')!.content)
+    expect(lines).toContain('call npx puppeteer browsers install chrome >> "%LOGFILE%" 2>&1')
+    // Fluxo de rotulo (sem bloco entre parenteses) e erro dedicado a etapa do Chrome.
+    expect(lines).toContain('goto install_chrome')
+    expect(lines).toContain(':install_chrome')
+    expect(lines).toContain(':chrome_fail')
+    expect(lines).toContain('if errorlevel 1 goto chrome_fail')
+    expect(lines.some((l) => l.includes('Chrome'))).toBe(true)
+  })
+
+  it('index.js: rede de seguranca do Chrome + diagnostico de chave sem expor o valor', () => {
+    const index = files.find((f) => f.name === 'index.js')!.content
+    // Chrome garantido antes do WhatsApp iniciar e com retry no initialize.
+    expect(index).toContain('ensureChrome()')
+    expect(index).toContain('npx puppeteer browsers install chrome')
+    expect(index).toContain('Could not find Chrome')
+    // Diagnostico distingue chave ausente no config.json de chave rejeitada (401).
+    expect(index).toContain('Chave de integração carregada de')
+    expect(index).toContain('AVISO: chave de integração AUSENTE no config.json')
+    expect(index).toContain('chave de integração REJEITADA pelo servidor (HTTP 401)')
+    // A chave em si NUNCA vai para o log (nem trecho dela).
+    expect(index).not.toMatch(/console\.(log|warn|error)\([^)]*integration_key/)
+    expect(index).toMatch(/APP_VERSION = '0\.0\.3'/)
   })
 
   it('Configurar-Inicio-Automatico.bat: cria atalho na pasta Inicializar', () => {

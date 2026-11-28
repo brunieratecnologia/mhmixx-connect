@@ -119,6 +119,10 @@ export default function Integracoes() {
 
   // Chave de integração (exibida uma única vez após gerar)
   const [newKey, setNewKey] = useState<string | null>(null)
+  // Chave em TEXTO PURO desta sessão, usada para embutir no config.json do ZIP.
+  // O backend guarda apenas o hash: a chave pura NUNCA pode ser recuperada depois,
+  // por isso o pacote só sai configurado se a chave foi gerada nesta sessão.
+  const [packageKey, setPackageKey] = useState<string | null>(null)
   const [showKey, setShowKey] = useState(false)
   const [keyBusy, setKeyBusy] = useState(false)
   const [revokeOpen, setRevokeOpen] = useState(false)
@@ -196,8 +200,24 @@ export default function Integracoes() {
     setDownloadBusy(true)
     setDownloadMsg(null)
     try {
+      // CAUSA DO BUG CORRIGIDA: data.integration_key é o HASH guardado no backend
+      // (o painel nunca recebe a chave pura de volta). Embutir o hash no
+      // config.json fazia o conector enviar o hash no header X-Integration-Key e
+      // o servidor comparar sha256(hash) com o hash guardado — heartbeat sempre
+      // 401 ("Chave de integração inválida"). O pacote agora leva a chave PURA
+      // retornada pelo endpoint /key no momento da geração.
+      if (hasKey && !packageKey) {
+        setDownloadBusy(false)
+        setDownloadMsg({
+          ok: false,
+          text:
+            'A chave ativa não pode ser embutida no pacote (o backend guarda apenas o hash, ' +
+            'a chave pura nunca é exibida de novo). Gere uma nova chave e baixe o pacote em seguida.',
+        })
+        return
+      }
       const serverUrl = pb.baseUrl
-      const files = buildConnectorFiles(serverUrl, hasKey ? data!.integration_key : undefined)
+      const files = buildConnectorFiles(serverUrl, packageKey ?? undefined)
       const blob = await createZip(files)
       downloadZip(blob, 'mhmixx-conector-whatsapp.zip')
       setDownloadMsg({
@@ -227,26 +247,24 @@ export default function Integracoes() {
     setKeyBusy(true)
     setKeyMsg(null)
     try {
-      // A chave em texto puro é gerada no navegador e exibida uma única vez;
-      // o backend guarda apenas o hash SHA-256 (via hook PocketBase).
-      const raw = (crypto.getRandomValues(new Uint8Array(32)) as Uint8Array)
-        .reduce((acc, b) => acc + b.toString(16).padStart(2, '0'), '')
-        .slice(0, 64)
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))
-      const hash = Array.from(new Uint8Array(digest))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('')
-      await pb.collection('integrations_config').update(data.id, {
-        integration_key: hash,
-        integration_key_created_at: new Date().toISOString(),
+      // A chave em texto puro é gerada e guardada (apenas como hash) pelo backend,
+      // via endpoint autenticado POST /backend/v1/mhmixx/connector/key. A pura vem
+      // na resposta UMA ÚNICA vez; em seguida o backend guarda só o hash SHA-256
+      // e registra a auditoria server-side.
+      const res = await pb.send<{ integration_key: string }>('/backend/v1/mhmixx/connector/key', {
+        method: 'POST',
       })
+      const raw = String(res?.integration_key || '')
+      if (!raw) throw new Error('O servidor não retornou a chave de integração.')
       setNewKey(raw)
+      setPackageKey(raw)
       setShowKey(true)
       setKeyMsg({
         ok: true,
-        text: 'Nova chave gerada com sucesso. Copie agora — ela não será exibida novamente.',
+        text:
+          'Nova chave gerada com sucesso. Baixe o pacote do conector agora — a chave já vai ' +
+          'embutida no config.json do ZIP (e não será exibida novamente).',
       })
-      await logAudit('generate_integration_key', 'integrations_config', data.id, {})
       await refresh()
     } catch (e) {
       setKeyMsg({
@@ -268,6 +286,8 @@ export default function Integracoes() {
         integration_key_rotated_at: new Date().toISOString(),
       })
       setNewKey(null)
+      // A chave desta sessão deixa de valer: o pacote não pode mais sair com ela.
+      setPackageKey(null)
       setKeyMsg({
         ok: true,
         text: 'Chave de integração revogada. O conector local deixará de autenticar.',
@@ -592,7 +612,9 @@ export default function Integracoes() {
                   Baixe o ZIP com o conector pronto para Windows (index.js + scripts .bat +
                   LEIA-ME).
                   {hasKey
-                    ? ' A chave de integração ativa já vai embutida no pacote (config.json) — não é preciso editar nada.'
+                    ? packageKey
+                      ? ' A chave de integração ativa já vai embutida no pacote (config.json) — não é preciso editar nada.'
+                      : ' A chave ativa foi gerada em outra sessão e não pode ser recuperada (o backend guarda apenas o hash). Gere uma nova chave e baixe o pacote em seguida para que ele saia configurado.'
                     : ' Gere a chave de integração antes de baixar, para que o pacote já saia configurado.'}
                 </p>
                 <Button
@@ -607,7 +629,7 @@ export default function Integracoes() {
                   ) : (
                     <Download className="size-3.5 mr-1.5" />
                   )}
-                  Baixar conector (.zip)
+                  {hasKey && !packageKey ? 'Baixar conector (sem chave)' : 'Baixar conector (.zip)'}
                 </Button>
                 {downloadMsg && (
                   <p

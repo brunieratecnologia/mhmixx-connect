@@ -1,4 +1,4 @@
-// MHMIXX CONNECT v0.0.2 — Conector Local Windows (whatsapp-web.js)
+// MHMIXX CONNECT v0.0.3 — Conector Local Windows (whatsapp-web.js)
 // Conteúdo dos arquivos do pacote ZIP que o administrador baixa na tela Integrações.
 // Tudo em português. O conector roda no Windows 10, não abre portas no roteador e
 // não interfere no SIC/SQL Server/IIS: apenas faz HTTPS de saída para o servidor.
@@ -116,7 +116,7 @@ const readline = require('readline')
 const { Client, LocalAuth } = require('whatsapp-web.js')
 const qrTerminal = require('qrcode-terminal')
 
-const APP_VERSION = '0.0.2'
+const APP_VERSION = '0.0.3'
 const ROOT = __dirname
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const LOCK_PATH = path.join(os.tmpdir(), 'mhmixx-connector.lock')
@@ -210,6 +210,33 @@ async function api(path, opts = {}) {
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)) }
 
+// Garante o Chrome que o Puppeteer (dependência do whatsapp-web.js) usa. No
+// Windows, o Instalar.bat já baixa com "npx puppeteer browsers install chrome";
+// esta rotina é a rede de segurança: baixa no primeiro uso se o navegador
+// faltar (evita o erro "Could not find Chrome" na inicialização).
+function ensureChrome() {
+  try {
+    const p = require('puppeteer')
+    if (fs.existsSync(p.executablePath())) return true
+  } catch { /* puppeteer não resolvido daqui — tenta via npx */ }
+  console.log('Chrome do Puppeteer nao encontrado. Baixando (pode levar alguns minutos)...')
+  try {
+    const r = require('child_process').spawnSync(
+      'npx', ['puppeteer', 'browsers', 'install', 'chrome'],
+      { stdio: 'inherit', shell: true },
+    )
+    if (r.status === 0) {
+      console.log('Chrome baixado com sucesso.')
+      return true
+    }
+    console.error('Download do Chrome retornou codigo ' + r.status + '.')
+  } catch (err) {
+    console.error('Falha ao baixar o Chrome: ' + (err && err.message ? err.message : err))
+  }
+  console.error('Execute o Instalar.bat novamente, ou rode manualmente: npx puppeteer browsers install chrome')
+  return false
+}
+
 // ---------------------------------------------------------------------------
 // WhatsApp (whatsapp-web.js)
 // ---------------------------------------------------------------------------
@@ -281,9 +308,21 @@ function initWhatsApp() {
     } catch { /* novo ack do aparelho tentará de novo */ }
   })
 
+  let chromeRetry = false
   client.initialize().catch((err) => {
     console.error('Erro ao inicializar WhatsApp:', err.message)
     waStatus = 'desconectado'
+    // Rede de segurança: se o Chrome faltar, baixa e tenta uma única vez de novo.
+    if (!chromeRetry && /Could not find Chrome/i.test(String(err.message))) {
+      chromeRetry = true
+      if (ensureChrome()) {
+        console.log('Tentando iniciar o WhatsApp novamente...')
+        client.initialize().catch((e2) => {
+          console.error('Erro ao reinicializar WhatsApp:', e2.message)
+          waStatus = 'desconectado'
+        })
+      }
+    }
   })
 }
 
@@ -390,7 +429,15 @@ async function heartbeat() {
       console.log('[' + new Date().toLocaleTimeString('pt-BR') + '] MODO DE TESTES: apenas mensagens de teste serão enviadas.')
     }
   } catch (err) {
-    console.warn('Falha no heartbeat:', err.message)
+    // Diagnóstico: 401 = a chave EXISTE no config.json mas o servidor REJEITOU
+    // (ex.: hash em vez da chave pura, ou chave revogada/rotacionada no painel).
+    // A chave AUSENTE no config.json é detectada no main(), antes do heartbeat.
+    if (err.status === 401) {
+      console.warn('Falha no heartbeat: chave de integração REJEITADA pelo servidor (HTTP 401).')
+      console.warn('A chave enviada vem de ' + CONFIG_PATH + '. Gere uma nova chave na tela Integrações e baixe o pacote novamente.')
+    } else {
+      console.warn('Falha no heartbeat:', err.message)
+    }
   }
 }
 
@@ -405,6 +452,18 @@ async function main() {
 
   acquireLock()
   cfgHolder.value = await loadConfig()
+
+  // Diagnóstico de chave: deixa claro no log se a chave existe ou não no
+  // config.json — sem nunca imprimir o valor dela no log.
+  if (cfgHolder.value.integration_key) {
+    console.log('Chave de integração carregada de ' + CONFIG_PATH + ' (' + String(cfgHolder.value.integration_key).length + ' caracteres).')
+  } else {
+    console.error('AVISO: chave de integração AUSENTE no config.json (' + CONFIG_PATH + ').')
+  }
+
+  // O whatsapp-web.js usa o Chrome gerenciado pelo Puppeteer. Sem ele, a
+  // inicialização falha com "Could not find Chrome" — baixa na hora se faltar.
+  ensureChrome()
 
   initWhatsApp()
   await heartbeat()
@@ -507,7 +566,29 @@ function buildInstallBat(): string {
   L.push('echo.')
   L.push('call npm install --no-audit --no-fund >> "%LOGFILE%" 2>&1')
   L.push('if errorlevel 1 goto npm_fail')
+  L.push('goto install_chrome')
+  L.push('')
+  L.push(':install_chrome')
+  L.push('call :log "Verificando o navegador Chrome usado pelo WhatsApp Web - puppeteer..."')
+  L.push('echo Baixando o navegador Chrome necessario ao conector.')
+  L.push('echo Pode levar alguns minutos. Nao feche esta janela.')
+  L.push('echo.')
+  L.push('call npx puppeteer browsers install chrome >> "%LOGFILE%" 2>&1')
+  L.push('if errorlevel 1 goto chrome_fail')
+  L.push('call :log "Chrome do puppeteer OK."')
   L.push('goto install_done')
+  L.push('')
+  L.push(':chrome_fail')
+  L.push(
+    'call :log "ERRO: o download do Chrome falhou. Verificar internet/proxy e rodar o Instalar.bat de novo."',
+  )
+  L.push('echo [ERRO] Falha ao baixar o Chrome necessario ao conector.')
+  L.push('echo Possiveis causas: sem internet, antivirus ou proxy corporativo bloqueando.')
+  L.push('echo Detalhes tecnicos completos estao no arquivo instalacao.log')
+  L.push('echo Rode o Instalar.bat novamente para tentar de novo.')
+  L.push('echo.')
+  L.push('pause')
+  L.push('exit /b 1')
   L.push('')
   L.push(':npm_fail')
   L.push('call :log "ERRO: npm install falhou. Verificar conexao com a internet e permissoes."')
@@ -747,7 +828,8 @@ no SQL Server nem no IIS).
    - Se o Node.js não estiver instalado, o programa avisa e mostra o link para
      baixar (https://nodejs.org/pt-br). Após instalar o Node.js, feche a janela
      e abra o Instalar.bat de novo.
-   - Depois ele instala as dependências automaticamente (só na primeira vez).
+   - Depois ele instala as dependências automaticamente (só na primeira vez) e
+     baixa o navegador **Chrome** que o conector usa (pode levar alguns minutos).
    - Todo o andamento fica registrado no arquivo \`instalacao.log\`, na mesma pasta.
 3. Dê dois cliques em **Iniciar.bat**.
 4. Na **primeira execução**, o conector pode pedir a chave de integração (ela fica
@@ -865,7 +947,7 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
 function buildPackageJson(): string {
   return toCrlfText(`{
   "name": "mhmixx-connector",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
   "main": "index.js",
   "scripts": {

@@ -652,6 +652,49 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/heartbeat', (e) => {
 })
 
 // ---------------------------------------------------------------------------
+// 5b) POST /key — gera (ou regenera) a chave de integração do conector local.
+// A chave em TEXTO PURO existe apenas nesta resposta: o backend guarda só o
+// hash SHA-256. O pacote ZIP baixado na tela Integrações embute a chave pura
+// no config.json — nunca o hash (o servidor compara sha256(enviada) com o
+// hash guardado; embutir o hash fazia o heartbeat falhar com 401 sempre).
+// ---------------------------------------------------------------------------
+
+routerAdd('POST', '/backend/v1/mhmixx/connector/key', (e) => {
+  if (!e.auth) return e.json(401, { error: 'Autenticação necessária.' })
+  if (e.auth.getString('profile', '') !== 'admin_geral') {
+    return e.json(403, { error: 'Apenas o Administrador geral pode gerar a chave de integração.' })
+  }
+
+  let cfg = null
+  try {
+    cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
+  } catch (_) {}
+  if (!cfg) return e.json(500, { error: 'Configuração de integração ausente.' })
+
+  const raw = $security.randomString(64)
+  cfg.set('integration_key', $security.sha256(raw))
+  cfg.set('integration_key_created_at', new Date().toISOString())
+  e.app.save(cfg)
+
+  // Auditoria server-side da geração/rotação da chave.
+  try {
+    const audit = new Record(e.app.findCollectionByNameOrId('audit_logs'))
+    audit.set('user', e.auth.id)
+    audit.set('user_email', e.auth.getString('email', ''))
+    audit.set('action', 'generate_integration_key')
+    audit.set('entity', 'integrations_config')
+    audit.set('entity_id', cfg.id)
+    audit.set('details', { via: 'endpoint_connector_key' })
+    e.app.save(audit)
+  } catch (_) {}
+
+  return e.json(200, {
+    integration_key: raw,
+    note: 'Guarde esta chave: ela não será exibida novamente. O backend guarda apenas o hash.',
+  })
+})
+
+// ---------------------------------------------------------------------------
 // 6) POST /test — envio de teste (usuário autenticado, apenas admin_geral)
 // ---------------------------------------------------------------------------
 
