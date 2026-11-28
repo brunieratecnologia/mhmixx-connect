@@ -132,7 +132,8 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)) }
 let client = null
 let waStatus = 'inicializando'
 let senderPhone = ''
-let sendingEnabled = false // Homologação: false até o admin ativar o modo de envio no painel
+let sendingEnabled = false // Controlado pelo painel: pausado = nenhum envio
+const deliveryAcks = {} // wa_message_id -> id do item na fila (para ack de entrega)
 
 function initWhatsApp() {
   client = new Client({
@@ -179,6 +180,22 @@ function initWhatsApp() {
     setTimeout(() => { try { client.initialize() } catch { /* intentionally ignored */ } }, 30000)
   })
 
+  // Ack de entrega (Enviado -> Entregue): whatsapp-web.js emite message_ack,
+  // onde ack >= 3 significa entrega confirmada no aparelho do destinatário.
+  client.on('message_ack', async (message, ack) => {
+    const wid = message && message.id && message.id._serialized
+    const itemId = wid && deliveryAcks[wid]
+    if (!itemId || ack < 3) return
+    try {
+      await api('/backend/v1/mhmixx/connector/result', {
+        method: 'POST',
+        body: { id: itemId, outcome: 'entregue', wa_message_id: wid },
+      })
+      delete deliveryAcks[wid]
+      console.log('  -> Entregue (ack ' + wid + ')')
+    } catch { /* novo ack do aparelho tentará de novo */ }
+  })
+
   client.initialize().catch((err) => {
     console.error('Erro ao inicializar WhatsApp:', err.message)
     waStatus = 'desconectado'
@@ -191,13 +208,13 @@ async function sendToContact(item) {
   const raw = String(item.recipient_phone || '').replace(/\\D/g, '')
   if (!raw) throw new Error('Contato sem telefone válido.')
   let chatId = raw
-  if (chatId.startsWith('55') && chatId.length === 13) {
-    // Formato do whatsapp-web.js: 55DDD9XXXXXXXX@c.us — o 9 já está no número.
-  } else if (chatId.length === 10 || chatId.length === 11) {
-    chatId = '55' + connectorNormalize(chatId)
+  if (!(chatId.startsWith('55') && chatId.length === 12) && (chatId.length === 10 || chatId.length === 11)) {
+    // Prefixa DDI 55 quando ausente (fixo 10 dígitos / móvel 10-11 dígitos). O
+    // nono dígito já faz parte do número do contato — nada é inventado aqui.
+    chatId = '55' + chatId
   }
-  constjid = chatId + '@c.us'
-  const text = String(item.content_snapshot || '').slice(0, 4000)
+  const jid = chatId + '@c.us'
+  const text = String(item.content || item.content_snapshot || '').slice(0, 4000)
 
   const sent = await client.sendMessage(jid, text) // ack real da biblioteca
   if (!sent || !sent.id || !sent.id._serialized) {
@@ -206,7 +223,6 @@ async function sendToContact(item) {
   return { ok: true, wa_message_id: sent.id._serialized }
 }
 
-function connectorNormalize(digits) { return digits }
 
 // ---------------------------------------------------------------------------
 // Loop da fila — consulta a cada minuto
@@ -247,6 +263,7 @@ async function pollQueue() {
           wa_message_id: result.wa_message_id,
         },
       })
+      deliveryAcks[result.wa_message_id] = reserved.id
       console.log('  -> Enviado (ack ' + result.wa_message_id + ')')
     } catch (err) {
       console.warn('  -> Erro:', err.message)
@@ -279,10 +296,14 @@ async function heartbeat() {
         version: APP_VERSION,
       },
     })
-    // O painel controla o modo de envio (homologação/produção) e a pausa global.
-    sendingEnabled = !res.sending_paused && res.sending_mode === 'producao'
+    // O painel controla a pausa global e o modo de envio. O servidor só coloca
+    // na fila o que o modo permite (no modo de testes, apenas is_test = true);
+    // pausado = nenhum envio, nem de teste.
+    sendingEnabled = !res.sending_paused
     if (!sendingEnabled) {
-      console.log('[' + new Date().toLocaleTimeString('pt-BR') + '] Envios: ' + (res.sending_paused ? 'PAUSADOS' : 'MODO DE TESTES (bloqueados)') + ' — aguardando ativação pelo administrador.')
+      console.log('[' + new Date().toLocaleTimeString('pt-BR') + '] Envios PAUSADOS pelo administrador — nenhum envio será executado.')
+    } else if (res.sending_mode !== 'producao') {
+      console.log('[' + new Date().toLocaleTimeString('pt-BR') + '] MODO DE TESTES: apenas mensagens de teste serão enviadas.')
     }
   } catch (err) {
     console.warn('Falha no heartbeat:', err.message)
@@ -334,6 +355,7 @@ main().catch((e) => { console.error('Erro fatal:', e); process.exit(1) })
   const installBat = `@echo off
 chcp 65001 >nul
 title MHMIXX CONNECT - Instalacao do Conector
+setlocal EnableDelayedExpansion
 echo ============================================================
 echo   MHMIXX CONNECT - Instalacao do Conector Local WhatsApp
 echo ============================================================
@@ -345,10 +367,17 @@ if errorlevel 1 (
     echo.
     echo O conector precisa do Node.js 18 ou superior para funcionar.
     echo Baixe a versao LTS em: https://nodejs.org/pt-br
-    echo Instale com as opcoes padrao (_next^, next^, next^) e execute este arquivo novamente.
+    echo Instale com as opcoes padrao e execute este arquivo novamente.
     echo.
     pause
     exit /b 1
+)
+rem Verificacao de versao minima (Node 18) — avisa sem bloquear instalacao.
+for /f "delims=v. " %%V in ('node --version') do set "NODE_MAJOR=%%V"
+if !NODE_MAJOR! LSS 18 (
+    echo [AVISO] Node.js !NODE_MAJOR! detectado. Recomenda-se a versao 18 LTS ou superior.
+    echo O conector pode nao funcionar corretamente com versoes antigas.
+    echo.
 )
 
 echo Node.js encontrado:
@@ -378,7 +407,21 @@ pause
   const startBat = `@echo off
 chcp 65001 >nul
 title MHMIXX CONNECT - Conector WhatsApp
+setlocal EnableDelayedExpansion
 cd /d "%~dp0"
+
+where node >nul 2>nul
+if errorlevel 1 (
+    echo [ERRO] Node.js nao encontrado. Instale a versao LTS em https://nodejs.org/pt-br
+    echo O conector precisa do Node.js 18 ou superior para funcionar.
+    pause
+    exit /b 1
+)
+for /f "delims=v. " %%V in ('node --version') do set "NODE_MAJOR=%%V"
+if !NODE_MAJOR! LSS 18 (
+    echo [AVISO] Node.js !NODE_MAJOR! detectado. Recomenda-se a versao 18 LTS ou superior.
+    pause
+)
 
 if not exist "node_modules" (
     echo Dependencias nao instaladas. Execute Instalar.bat primeiro.
@@ -399,10 +442,13 @@ chcp 65001 >nul
 title MHMIXX CONNECT - Parar Conector
 echo Encerrando o conector MHMIXX CONNECT...
 
-taskkill /F /IM node.exe /FI "WINDOWTITLE eq MHMIXX CONNECT*" >nul 2>nul
+rem Encerra apenas a janela do conector (titulo fixo acima), nao outros processos Node.
+taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT - Conector WhatsApp*" /IM node.exe >nul 2>nul
+taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT*" >nul 2>nul
 del /f /q "%TEMP%\\mhmixx-connector.lock" >nul 2>nul
 
 echo Conector encerrado.
+echo Para iniciar novamente, execute Iniciar.bat.
 pause
 `
 
@@ -419,10 +465,17 @@ echo.
 
 cd /d "%~dp0"
 
+if not exist "node_modules" (
+    echo [AVISO] Dependencias ainda nao instaladas. Execute Instalar.bat primeiro,
+    echo para que o inicio automatico funcione corretamente.
+    echo.
+)
+
 set "TARGET=%~dp0Iniciar.bat"
 set "LINK=%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\MHMIXX Conector.lnk"
 
-powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%LINK%'); $s.TargetPath = '%TARGET%'; $s.WorkingDirectory = '%~dp0'; $s.Save()"
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+ "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%LINK%'); $s.TargetPath = '%TARGET%'; $s.WorkingDirectory = '%~dp0'; $s.Save()"
 
 if errorlevel 1 (
     echo [ERRO] Nao foi possivel criar o atalho. Configure manualmente pelo Agendador de Tarefas.
@@ -430,13 +483,14 @@ if errorlevel 1 (
     echo Atalho criado em:
     echo   %LINK%
     echo O conector vai iniciar automaticamente no proximo login.
+    echo Para remover o inicio automatico, apague o atalho dessa pasta.
 )
 
 echo.
 pause
 `
 
-  const readme = \`# MHMIXX CONNECT — Conector Local WhatsApp
+  const readme = `# MHMIXX CONNECT — Conector Local WhatsApp
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -465,7 +519,7 @@ no SQL Server nem no IIS).
    - Depois ele instala as dependências automaticamente (só na primeira vez).
 3. Dê dois cliques em **Iniciar.bat**.
 4. Na **primeira execução**, o conector vai pedir duas informações (elas ficam salvas
-   localmente no arquivo \\\`config.json\\\`, que nunca é enviado para ninguém):
+   localmente no arquivo \`config.json\`, que nunca é enviado para ninguém):
    - **URL do servidor** — ex.: ${q(url)}
    - **Chave de integração** — gerada na tela **Integrações** do painel MHMIXX CONNECT
      (menu Integrações → botão "Gerar chave"). Visível apenas para o Administrador Geral.
@@ -485,9 +539,16 @@ Dê dois cliques em **Configurar-Inicio-Automatico.bat**. Isso cria um atalho na
 
 ## Sessão do WhatsApp
 
-A sessão vinculada pelo QR Code fica salva na pasta \\\`.wwebjs_auth\\\` dentro da pasta do
+A sessão vinculada pelo QR Code fica salva na pasta \`.wwebjs_auth\` dentro da pasta do
 conector. **Não apague essa pasta** — se apagar, será preciso escanear o QR Code de novo.
-Essa pasta e o \\\`config.json\\\` são criados localmente e **não fazem parte do pacote ZIP**.
+Essa pasta e o \`config.json\` são criados localmente e **não fazem parte do pacote ZIP**.
+
+## Modo de testes x modo de produção
+
+Por padrão, o painel MHMIXX CONNECT opera em **modo de testes**: nenhuma mensagem
+real da fila é enviada — apenas o **envio de teste** disparado pelo Administrador
+Geral na tela Integrações. Quando o administrador ativar o modo de envio (produção),
+as mensagens agendadas da fila passam a ser enviadas automaticamente.
 
 ## Perguntas frequentes
 
@@ -520,12 +581,12 @@ sessão do WhatsApp deve ser única por número remetente.
 `
 
   return [
-    { name: 'conector/index.js', content: indexJs },
-    { name: 'conector/package.json', content: packageJson },
+    { name: 'index.js', content: indexJs },
+    { name: 'package.json', content: packageJson },
     { name: 'Instalar.bat', content: installBat },
     { name: 'Iniciar.bat', content: startBat },
     { name: 'Parar.bat', content: stopBat },
     { name: 'Configurar-Inicio-Automatico.bat', content: autoStartBat },
-    { name: 'LEIA-ME.md', content: readme },
+    { name: 'LEIA-ME.txt', content: readme },
   ]
 }

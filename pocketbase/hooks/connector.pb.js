@@ -311,7 +311,9 @@ routerAdd(
 
     const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
 
-    // Reservas expiradas voltam para 'programado' (lock de processamento).
+    // VERIFICAÇÃO 7 — reservas expiradas NÃO voltam para o fluxo automático:
+    // resultado indeterminado fica em 'processando' para revisão manual no painel
+    // (reenvio automático provocaria mensagens duplicadas no WhatsApp).
     try {
       const stuck = e.app.findRecordsByFilter(
         'queue_items',
@@ -328,9 +330,8 @@ routerAdd(
           if (!isNaN(d.getTime())) until = d
         }
         if (until && Date.now() > until.getTime() + 60000) {
-          s.set('status', 'programado')
-          s.set('reserved_until', '')
-          e.app.save(s)
+          s.set('last_error', 'Reserva expirada sem resultado do conector — revisão manual.')
+          e.app.save(s) // segue em 'processando', sem reservar de novo
         }
       }
     } catch (_) {}
@@ -352,9 +353,13 @@ routerAdd(
     if (p.hour === '24') p.hour = '00'
     const cutoff = `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
 
+    // No modo de testes, apenas mensagens de teste (is_test = true) entram na
+    // fila do conector; no modo produção, apenas as mensagens reais.
+    const isTestFilter =
+      cfg.getString('sending_mode', 'testes') === 'producao' ? 'is_test = false' : 'is_test = true'
     const items = e.app.findRecordsByFilter(
       'queue_items',
-      'status = "programado" && is_test = false && scheduled_at <= "' + cutoff + '"',
+      'status = "programado" && ' + isTestFilter + ' && scheduled_at <= "' + cutoff + '"',
       'scheduled_at',
       50,
       0,
@@ -402,13 +407,9 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/reserve', (e) => {
   const id = String(body.id || '')
   if (!id) return e.json(400, { error: 'id é obrigatório.' })
 
+  // VERIFICAÇÃO 5 — pausa global: NENHUM envio é executado, nem de teste.
   if (cfg.getBool('sending_paused')) {
     return e.json(409, { error: 'Envios pausados globalmente pelo administrador.' })
-  }
-  if (cfg.getString('sending_mode', 'testes') !== 'producao') {
-    return e.json(409, {
-      error: 'Modo de testes: envios reais bloqueados. Ative o modo de envio na tela Integrações.',
-    })
   }
 
   let rec = null
@@ -421,6 +422,19 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/reserve', (e) => {
     return e.json(409, {
       error: 'Mensagem não está mais disponível (status: ' + rec.getString('status', '') + ').',
     })
+  }
+
+  // VERIFICAÇÃO 5 — modo de testes: apenas mensagens de teste criadas pelo
+  // Administrador geral (is_test = true) podem ser reservadas; mensagens de
+  // produção permanecem bloqueadas até a homologação (modo de produção).
+  if (cfg.getString('sending_mode', 'testes') !== 'producao' && !rec.getBool('is_test', false)) {
+    return e.json(409, {
+      error:
+        'Modo de testes: apenas mensagens de teste são permitidas. Ative o modo de envio na tela Integrações.',
+    })
+  }
+  if (cfg.getString('sending_mode', 'testes') === 'producao' && rec.getBool('is_test', false)) {
+    return e.json(409, { error: 'Mensagem de teste não pode ser reservada em modo de produção.' })
   }
 
   // Reserva atômica com lock de 10 minutos (expira e volta para a fila).
@@ -494,6 +508,23 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
   if (rec.getString('status') === 'cancelado') {
     return e.json(200, { ok: true, ignored: true })
   }
+  // VERIFICAÇÃO 6 — transição Enviado → Entregue: o conector recebe o ack de
+  // entrega depois e chama /result com outcome 'entregue' + o wa_message_id
+  // real; o servidor só aceita essa transição a partir de 'enviado' (com o
+  // mesmo wa_message_id) ou de 'processando' (ack que chegou antes do enviar).
+  const currentStatus = rec.getString('status', '')
+  if (outcome === 'entregue') {
+    const matchesWaId =
+      !rec.getString('wa_message_id', '') || rec.getString('wa_message_id', '') === waMessageId
+    if (!matchesWaId || (currentStatus !== 'enviado' && currentStatus !== 'processando')) {
+      return e.json(409, {
+        error: 'Transição de entrega inválida a partir do status atual (' + currentStatus + ').',
+      })
+    }
+  }
+  if (outcome === 'enviado' && currentStatus === 'entregue') {
+    return e.json(200, { ok: true, ignored: true, status: 'entregue' })
+  }
 
   const attempts = rec.getInt('attempts', 0)
   const maxAttempts = rec.getInt('max_attempts', 3)
@@ -528,6 +559,10 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
   }
 
   // enviado / entregue — somente com ack real (wa_message_id validado acima).
+  // Enviado → Entregue (VERIFICAÇÃO 6): preserva sent_at original do envio.
+  if (rec.getString('wa_message_id', '') && rec.getString('wa_message_id', '') !== waMessageId) {
+    return e.json(409, { error: 'wa_message_id divergente do já registrado.' })
+  }
   rec.set('wa_message_id', waMessageId)
   rec.set('last_error', '')
   rec.set('reserved_until', '')
@@ -653,6 +688,12 @@ routerAdd(
     if (!cfg.getString('integration_key', '')) {
       return e.json(400, {
         error: 'Gere a chave de integração antes de enviar uma mensagem de teste.',
+      })
+    }
+    // VERIFICAÇÃO 5 — pausa global bloqueia TUDO, inclusive o envio de teste.
+    if (cfg.getBool('sending_paused')) {
+      return e.json(409, {
+        error: 'Envios pausados pelo administrador. Retome os envios para testar.',
       })
     }
 

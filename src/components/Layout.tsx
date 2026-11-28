@@ -181,7 +181,7 @@ export default function Layout() {
           <div className="flex justify-between items-center text-xs text-[#BDA3D2]">
             <span className="font-semibold">MHMIXX CONNECT</span>
             <span className="bg-[#783FA1]/50 px-1.5 py-0.5 rounded text-[10px] text-white">
-              v0.0.1
+              v0.0.2
             </span>
           </div>
           <p className="text-[11px] text-[#BDA3D2]/80 italic leading-snug">
@@ -241,7 +241,7 @@ export default function Layout() {
 
             <div className="p-4 border-t border-white/10 text-xs text-[#BDA3D2] space-y-1">
               <div className="flex justify-between">
-                <span>Versão 0.0.1</span>
+                <span>Versão 0.0.2</span>
                 <span>MHMIXX CONNECT</span>
               </div>
               <p className="text-[10px] italic">Comunicação inteligente. Empresa conectada.</p>
