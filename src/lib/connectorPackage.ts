@@ -2,17 +2,67 @@
 // Conteúdo dos arquivos do pacote ZIP que o administrador baixa na tela Integrações.
 // Tudo em português. O conector roda no Windows 10, não abre portas no roteador e
 // não interfere no SIC/SQL Server/IIS: apenas faz HTTPS de saída para o servidor.
+//
+// Regras de geração (correção do bug de parse no cmd.exe do Windows):
+//  - Todo arquivo de texto do pacote sai com quebras de linha CRLF ("\r\n")
+//    EXPLÍCITAS, montadas linha a linha ou normalizadas por helper. O cmd.exe
+//    interpreta linha terminada só em LF como comando corrompido ("'tlocal' não
+//    é reconhecido", "'ho' não é reconhecido", etc.) — era exatamente o bug.
+//  - Os .bat são 100% ASCII: sem acento, sem cedilha, sem BOM e sem UTF-8.
+//    (O "chcp 65001" no topo só afeta o texto exibido DEPOIS dele; o parse do
+//    comando acontece antes — por isso o texto dos .bat não tem acento algum.)
+//  - O LEIA-ME.txt e o config.json também saem com CRLF (legíveis no Bloco de
+//    Notas do Windows). index.js e package.json em CRLF também são aceitos por
+//    Node/npm, então o pacote inteiro é uniforme.
+//  - Nenhum % desprotegido: nos .bat as variáveis usam a sintaxe %VAR% apenas
+//    onde é intencional; dentro dos literais TS em aspas simples não há
+//    interpolação acidental de template (${...}) nem aspas soltas.
 
 export interface ConnectorFile {
   name: string
   content: string
 }
 
-export function buildConnectorFiles(serverUrl: string, integrationKey?: string): ConnectorFile[] {
-  const url = serverUrl.replace(/\/+$/, '')
-  const q = (s: string) => s // placeholder p/ aspas simples
+/** Junta as linhas com CRLF explícito e garante CRLF no final do arquivo. */
+function toCrlf(lines: string[]): string {
+  return lines.join('\r\n') + '\r\n'
+}
 
-  const indexJs = `/**
+/** Normaliza quebras de um bloco de template literal para CRLF (sem BOM). */
+function toCrlfText(text: string): string {
+  const body = text.replace(/^\r?\n/, '').replace(/\r?\n/g, '\r\n')
+  return body.endsWith('\r\n') ? body : body + '\r\n'
+}
+
+/**
+ * Garantia de integridade do pacote (roda a cada download):
+ *  - .bat precisam ser 100% ASCII visível + CRLF;
+ *  - nenhum arquivo pode ter LF que não venha precedido de CR.
+ * Se algo regredir, o erro aparece no console da tela Integrações em vez de
+ * gerar um ZIP quebrado que só falha na máquina do usuário.
+ */
+function assertPackageFile(name: string, content: string): void {
+  // Remove todos os CRLF válidos: o que sobrar de CR ou LF é quebra órfã.
+  if (/[\r\n]/.test(content.replace(/\r\n/g, ''))) {
+    throw new Error(`Arquivo ${name} do pacote do conector saiu com quebra LF sem CR.`)
+  }
+  if (name.toLowerCase().endsWith('.bat')) {
+    // ASCII visível: imprime de 0x20 a 0x7E (espaço a ~), além de CR e LF.
+    if (/[^\x20-\x7E\r\n]/.test(content)) {
+      throw new Error(`Arquivo ${name} do pacote do conector saiu com caracteres não-ASCII.`)
+    }
+    if (content.charCodeAt(0) === 0xfeff) {
+      throw new Error(`Arquivo ${name} do pacote do conector saiu com BOM.`)
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// index.js — o conector em si (Node + whatsapp-web.js)
+// ---------------------------------------------------------------------------
+
+function buildIndexJs(url: string): string {
+  return toCrlfText(`/**
  * MHMIXX CONNECT — Conector Local Windows para WhatsApp (whatsapp-web.js)
  * v0.0.2
  *
@@ -60,10 +110,16 @@ async function loadConfig() {
   }
   console.log('')
   console.log('Primeira execução detectada. Vamos configurar o conector.')
-  console.log('Você vai precisar da URL do servidor e da chave de integração,')
-  console.log('geradas na tela INTEGRAÇÕES do painel MHMIXX CONNECT.')
+  console.log('Você vai precisar da chave de integração, gerada na tela')
+  console.log('INTEGRAÇÕES do painel MHMIXX CONNECT (visível ao Administrador Geral).')
   console.log('')
-  const serverUrl = (await ask('URL do servidor (ex.: https://mhmixx.goskip.app): ')).replace(/\\/+$/, '')
+  // URL do servidor já conhecida no momento do download do pacote (quando o
+  // config.json não veio embutido, ela serve de padrão — só a chave é pedida).
+  const defaultUrl = ${JSON.stringify(url)}
+  let serverUrl = defaultUrl
+  if (!serverUrl) {
+    serverUrl = (await ask('URL do servidor (ex.: https://mhmixx.goskip.app): ')).replace(/\\/+$/, '')
+  }
   const integrationKey = await ask('Chave de integração: ')
   if (!serverUrl || !integrationKey) {
     console.error('URL e chave são obrigatórias. Encerrando.')
@@ -223,7 +279,6 @@ async function sendToContact(item) {
   return { ok: true, wa_message_id: sent.id._serialized }
 }
 
-
 // ---------------------------------------------------------------------------
 // Loop da fila — consulta a cada minuto
 // ---------------------------------------------------------------------------
@@ -332,181 +387,192 @@ async function main() {
 
 process.on('unhandledRejection', (r) => console.warn('Promessa rejeitada:', r && r.message ? r.message : r))
 main().catch((e) => { console.error('Erro fatal:', e); process.exit(1) })
-`
-
-  // Quando a chave de integração ativa é conhecida no momento do download, ela é
-  // embutida como config.json no pacote: o administrador NÃO precisa editar
-  // nenhum arquivo — o conector já nasce configurado (URL + chave).
-  const configJson = integrationKey
-    ? JSON.stringify(
-        {
-          server_url: url,
-          integration_key: integrationKey,
-          poll_interval_ms: 60000,
-          heartbeat_ms: 60000,
-        },
-        null,
-        2,
-      ) + '\n'
-    : null
-
-  const packageJson = `{
-  "name": "mhmixx-connector",
-  "version": "0.0.2",
-  "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
-  "main": "index.js",
-  "scripts": {
-    "start": "node index.js"
-  },
-  "dependencies": {
-    "whatsapp-web.js": "^1.26.0",
-    "qrcode-terminal": "^0.12.0"
-  },
-  "engines": {
-    "node": ">=18"
-  }
+`)
 }
-`
 
-  const installBat = `@echo off
-chcp 65001 >nul
-title MHMIXX CONNECT - Instalacao do Conector
-setlocal EnableDelayedExpansion
-echo ============================================================
-echo   MHMIXX CONNECT - Instalacao do Conector Local WhatsApp
-echo ============================================================
-echo.
+// ---------------------------------------------------------------------------
+// Instalar.bat — 100% ASCII, CRLF explícito
+// ---------------------------------------------------------------------------
 
-where node >nul 2>nul
-if errorlevel 1 (
-    echo [ERRO] Node.js nao encontrado neste computador.
-    echo.
-    echo O conector precisa do Node.js 18 ou superior para funcionar.
-    echo Baixe a versao LTS em: https://nodejs.org/pt-br
-    echo Instale com as opcoes padrao e execute este arquivo novamente.
-    echo.
-    pause
-    exit /b 1
-)
-rem Verificacao de versao minima (Node 18) — avisa sem bloquear instalacao.
-for /f "delims=v. " %%V in ('node --version') do set "NODE_MAJOR=%%V"
-if !NODE_MAJOR! LSS 18 (
-    echo [AVISO] Node.js !NODE_MAJOR! detectado. Recomenda-se a versao 18 LTS ou superior.
-    echo O conector pode nao funcionar corretamente com versoes antigas.
-    echo.
-)
+function buildInstallBat(): string {
+  const L: string[] = []
+  L.push('@echo off')
+  L.push('chcp 65001 >nul')
+  L.push('title MHMIXX CONNECT - Instalacao do Conector')
+  L.push('setlocal EnableDelayedExpansion')
+  L.push('echo ============================================================')
+  L.push('echo   MHMIXX CONNECT - Instalacao do Conector Local WhatsApp')
+  L.push('echo ============================================================')
+  L.push('echo.')
+  L.push('rem Confirma que este e o script certo antes de mexer em qualquer coisa.')
+  L.push('cd /d "%~dp0"')
+  L.push('if not exist "index.js" (')
+  L.push('    echo [ERRO] Execute este arquivo dentro da pasta do conector (ao lado do index.js).')
+  L.push('    echo.')
+  L.push('    pause')
+  L.push('    exit /b 1')
+  L.push(')')
+  L.push('echo.')
+  L.push('echo Verificando o Node.js...')
+  L.push('echo.')
+  // where node: errorlevel 1 = Node ausente no PATH
+  L.push('where node >nul 2>nul')
+  L.push('if errorlevel 1 (')
+  L.push('    echo [ERRO] Node.js nao encontrado neste computador.')
+  L.push('    echo.')
+  L.push('    echo O conector precisa do Node.js 18 ou superior para funcionar.')
+  L.push('    echo Baixe a versao LTS em: https://nodejs.org/pt-br')
+  L.push('    echo Instale com as opcoes padrao e execute este arquivo novamente.')
+  L.push('    echo.')
+  L.push('    echo Dica: apos instalar o Node.js, FECHE esta janela e abra o Instalar.bat')
+  L.push('    echo novamente (o novo PATH so e lido por uma janela nova).')
+  L.push('    pause')
+  L.push('    exit /b 1')
+  L.push(')')
+  L.push('rem Versao minima (Node 18): avisa sem bloquear a instalacao.')
+  L.push('for /f "delims=v. " %%V in (\'node --version\') do set "NODE_MAJOR=%%V"')
+  L.push('if !NODE_MAJOR! LSS 18 (')
+  L.push(
+    '    echo [AVISO] Node.js !NODE_MAJOR! detectado. Recomenda-se a versao 18 LTS ou superior.',
+  )
+  L.push('    echo O conector pode nao funcionar corretamente com versoes antigas.')
+  L.push('    echo.')
+  L.push(')')
+  L.push('echo Node.js encontrado:')
+  L.push('node --version')
+  L.push('echo.')
+  L.push('echo Instalando dependencias (pode levar alguns minutos na primeira vez)...')
+  L.push('echo.')
+  L.push('call npm install --no-audit --no-fund')
+  L.push('if errorlevel 1 (')
+  L.push('    echo.')
+  L.push('    echo [ERRO] Falha ao instalar dependencias. Verifique sua conexao com a internet.')
+  L.push('    pause')
+  L.push('    exit /b 1')
+  L.push(')')
+  L.push('echo.')
+  L.push('echo ============================================================')
+  L.push('echo   Instalacao concluida com sucesso!')
+  L.push('echo   Para iniciar o conector, execute: Iniciar.bat')
+  L.push('echo ============================================================')
+  L.push('echo.')
+  L.push('pause')
+  return toCrlf(L)
+}
 
-echo Node.js encontrado:
-node --version
-echo.
+// ---------------------------------------------------------------------------
+// Iniciar.bat — 100% ASCII, CRLF explícito
+// ---------------------------------------------------------------------------
 
-cd /d "%~dp0"
-echo Instalando dependencias ^(pode levar alguns minutos na primeira vez^)...
-echo.
-call npm install --no-audit --no-fund
-if errorlevel 1 (
-    echo.
-    echo [ERRO] Falha ao instalar dependencias. Verifique sua conexao com a internet.
-    pause
-    exit /b 1
-)
+function buildStartBat(): string {
+  const L: string[] = []
+  L.push('@echo off')
+  L.push('chcp 65001 >nul')
+  L.push('title MHMIXX CONNECT - Conector WhatsApp')
+  L.push('setlocal EnableDelayedExpansion')
+  L.push('cd /d "%~dp0"')
+  L.push('')
+  L.push('where node >nul 2>nul')
+  L.push('if errorlevel 1 (')
+  L.push('    echo [ERRO] Node.js nao encontrado. Instale a versao LTS em https://nodejs.org/pt-br')
+  L.push('    echo O conector precisa do Node.js 18 ou superior para funcionar.')
+  L.push('    pause')
+  L.push('    exit /b 1')
+  L.push(')')
+  L.push('for /f "delims=v. " %%V in (\'node --version\') do set "NODE_MAJOR=%%V"')
+  L.push('if !NODE_MAJOR! LSS 18 (')
+  L.push(
+    '    echo [AVISO] Node.js !NODE_MAJOR! detectado. Recomenda-se a versao 18 LTS ou superior.',
+  )
+  L.push('    pause')
+  L.push(')')
+  L.push('if not exist "node_modules" (')
+  L.push('    echo Dependencias nao instaladas. Execute Instalar.bat primeiro.')
+  L.push('    pause')
+  L.push('    exit /b 1')
+  L.push(')')
+  L.push('echo Iniciando o conector MHMIXX CONNECT...')
+  L.push('echo Mantenha esta janela aberta enquanto o conector estiver em uso.')
+  L.push('echo.')
+  L.push('node index.js')
+  L.push('pause')
+  return toCrlf(L)
+}
 
-echo.
-echo ============================================================
-echo   Instalacao concluida com sucesso!
-echo   Para iniciar o conector, execute: Iniciar.bat
-echo ============================================================
-echo.
-pause
-`
+// ---------------------------------------------------------------------------
+// Parar.bat — 100% ASCII, CRLF explícito
+// ---------------------------------------------------------------------------
 
-  const startBat = `@echo off
-chcp 65001 >nul
-title MHMIXX CONNECT - Conector WhatsApp
-setlocal EnableDelayedExpansion
-cd /d "%~dp0"
+function buildStopBat(): string {
+  const L: string[] = []
+  L.push('@echo off')
+  L.push('chcp 65001 >nul')
+  L.push('title MHMIXX CONNECT - Parar Conector')
+  L.push('echo Encerrando o conector MHMIXX CONNECT...')
+  L.push('rem Encerra apenas a janela do conector (titulo fixo acima), nao outros processos Node.')
+  L.push(
+    'taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT - Conector WhatsApp*" /IM node.exe >nul 2>nul',
+  )
+  L.push('taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT*" >nul 2>nul')
+  L.push('del /f /q "%TEMP%\\mhmixx-connector.lock" >nul 2>nul')
+  L.push('echo Conector encerrado.')
+  L.push('echo Para iniciar novamente, execute Iniciar.bat.')
+  L.push('pause')
+  return toCrlf(L)
+}
 
-where node >nul 2>nul
-if errorlevel 1 (
-    echo [ERRO] Node.js nao encontrado. Instale a versao LTS em https://nodejs.org/pt-br
-    echo O conector precisa do Node.js 18 ou superior para funcionar.
-    pause
-    exit /b 1
-)
-for /f "delims=v. " %%V in ('node --version') do set "NODE_MAJOR=%%V"
-if !NODE_MAJOR! LSS 18 (
-    echo [AVISO] Node.js !NODE_MAJOR! detectado. Recomenda-se a versao 18 LTS ou superior.
-    pause
-)
+// ---------------------------------------------------------------------------
+// Configurar-Inicio-Automatico.bat — 100% ASCII, CRLF explícito
+// ---------------------------------------------------------------------------
 
-if not exist "node_modules" (
-    echo Dependencias nao instaladas. Execute Instalar.bat primeiro.
-    pause
-    exit /b 1
-)
+function buildAutoStartBat(): string {
+  const L: string[] = []
+  L.push('@echo off')
+  L.push('chcp 65001 >nul')
+  L.push('title MHMIXX CONNECT - Inicializacao automatica')
+  L.push('echo ============================================================')
+  L.push('echo   Configurar o conector para iniciar com o Windows')
+  L.push('echo ============================================================')
+  L.push('echo.')
+  L.push('echo Este script cria um atalho na pasta Inicializar do Windows,')
+  L.push('echo para que o conector inicie automaticamente quando o usuario fizer login.')
+  L.push('echo.')
+  L.push('cd /d "%~dp0"')
+  L.push('if not exist "node_modules" (')
+  L.push('    echo [AVISO] Dependencias ainda nao instaladas. Execute Instalar.bat primeiro,')
+  L.push('    echo para que o inicio automatico funcione corretamente.')
+  L.push('    echo.')
+  L.push(')')
+  L.push('set "TARGET=%~dp0Iniciar.bat"')
+  L.push(
+    'set "LINK=%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\MHMIXX Conector.lnk"',
+  )
+  L.push(
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command ' +
+      "\"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%LINK%'); " +
+      "$s.TargetPath = '%TARGET%'; $s.WorkingDirectory = '%~dp0'; $s.Save()\"",
+  )
+  L.push('if errorlevel 1 (')
+  L.push(
+    '    echo [ERRO] Nao foi possivel criar o atalho. Configure manualmente pelo Agendador de Tarefas.',
+  )
+  L.push(') else (')
+  L.push('    echo Atalho criado em:')
+  L.push('    echo   %LINK%')
+  L.push('    echo O conector vai iniciar automaticamente no proximo login.')
+  L.push('    echo Para remover o inicio automatico, apague o atalho dessa pasta.')
+  L.push(')')
+  L.push('echo.')
+  L.push('pause')
+  return toCrlf(L)
+}
 
-echo Iniciando o conector MHMIXX CONNECT...
-echo Mantenha esta janela aberta enquanto o conector estiver em uso.
-echo.
+// ---------------------------------------------------------------------------
+// LEIA-ME.txt — UTF-8 com CRLF (legível no Bloco de Notas do Windows)
+// ---------------------------------------------------------------------------
 
-node index.js
-pause
-`
-
-  const stopBat = `@echo off
-chcp 65001 >nul
-title MHMIXX CONNECT - Parar Conector
-echo Encerrando o conector MHMIXX CONNECT...
-
-rem Encerra apenas a janela do conector (titulo fixo acima), nao outros processos Node.
-taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT - Conector WhatsApp*" /IM node.exe >nul 2>nul
-taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT*" >nul 2>nul
-del /f /q "%TEMP%\\mhmixx-connector.lock" >nul 2>nul
-
-echo Conector encerrado.
-echo Para iniciar novamente, execute Iniciar.bat.
-pause
-`
-
-  const autoStartBat = `@echo off
-chcp 65001 >nul
-title MHMIXX CONNECT - Inicializacao automatica
-echo ============================================================
-echo   Configurar o conector para iniciar com o Windows
-echo ============================================================
-echo.
-echo Este script cria um atalho na pasta Inicializar do Windows,
-echo para que o conector inicie automaticamente quando o usuario fizer login.
-echo.
-
-cd /d "%~dp0"
-
-if not exist "node_modules" (
-    echo [AVISO] Dependencias ainda nao instaladas. Execute Instalar.bat primeiro,
-    echo para que o inicio automatico funcione corretamente.
-    echo.
-)
-
-set "TARGET=%~dp0Iniciar.bat"
-set "LINK=%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\MHMIXX Conector.lnk"
-
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
- "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%LINK%'); $s.TargetPath = '%TARGET%'; $s.WorkingDirectory = '%~dp0'; $s.Save()"
-
-if errorlevel 1 (
-    echo [ERRO] Nao foi possivel criar o atalho. Configure manualmente pelo Agendador de Tarefas.
-) else (
-    echo Atalho criado em:
-    echo   %LINK%
-    echo O conector vai iniciar automaticamente no proximo login.
-    echo Para remover o inicio automatico, apague o atalho dessa pasta.
-)
-
-echo.
-pause
-`
-
-  const readme = `# MHMIXX CONNECT — Conector Local WhatsApp
+function buildReadme(url: string): string {
+  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -531,17 +597,20 @@ no SQL Server nem no IIS).
    > Importante: **não deixe dentro de "Downloads" nem de uma pasta temporária**,
    > pois a sessão do WhatsApp fica salva ali.
 2. Dê dois cliques em **Instalar.bat**.
-   - Se o Node.js não estiver instalado, o programa avisa e mostra o link para baixar (https://nodejs.org/pt-br).
+   - Se o Node.js não estiver instalado, o programa avisa e mostra o link para
+     baixar (https://nodejs.org/pt-br). Após instalar o Node.js, feche a janela
+     e abra o Instalar.bat de novo.
    - Depois ele instala as dependências automaticamente (só na primeira vez).
 3. Dê dois cliques em **Iniciar.bat**.
-4. Na **primeira execução**, o conector vai pedir duas informações (elas ficam salvas
-   localmente no arquivo \`config.json\`, que nunca é enviado para ninguém):
-   - **URL do servidor** — ex.: ${q(url)}
-   - **Chave de integração** — gerada na tela **Integrações** do painel MHMIXX CONNECT
-  (menu Integrações → botão "Gerar chave"). Visível apenas para o Administrador Geral.
- > Se o pacote foi baixado pelo botão **"Baixar conector (.zip)"** na tela Integrações,
- > o arquivo \`config.json\` já vem pronto dentro do ZIP (com a chave embutida) e o
- > conector **não pergunta nada** na primeira execução.
+4. Na **primeira execução**, o conector pode pedir a chave de integração (ela fica
+   salva localmente no arquivo \`config.json\`, que nunca é enviado para ninguém):
+   - **URL do servidor** — ex.: ${url}
+   - **Chave de integração** — gerada na tela **Integrações** do painel MHMIXX
+     CONNECT (menu Integrações → botão "Gerar chave"). Visível apenas para o
+     Administrador Geral.
+   > Se o pacote foi baixado pelo botão **"Baixar conector (.zip)"** na tela
+   > Integrações, o arquivo \`config.json\` já vem pronto dentro do ZIP (com a URL
+   > e a chave embutidas) e o conector **não pergunta nada** na primeira execução.
 5. Um **QR Code** vai aparecer no terminal. No celular, abra **WhatsApp → Aparelhos
    conectados → Conectar aparelho** e aponte a câmera para o QR Code.
 6. Quando aparecer "WhatsApp conectado!", está pronto.
@@ -583,8 +652,8 @@ WhatsApp, número remetente conectado, pendências e falhas.
    de testes, os envios ficam bloqueados — só o envio de teste funciona).
 
 **Preciso programar algo ou editar código?**
-Não. A configuração é feita pelo próprio Iniciar.bat, que pergunta a URL e a chave na
-primeira execução.
+Não. Com o config.json embutido no pacote não há nada para configurar à mão; sem ele,
+o Iniciar.bat pergunta a chave na primeira execução.
 
 **Posso instalar em mais de um computador?**
 Não é recomendado: o conector reserva cada mensagem atomicamente no servidor, mas a
@@ -597,19 +666,70 @@ sessão do WhatsApp deve ser única por número remetente.
   e gere outra na tela Integrações.
 - Nenhuma porta é aberta no computador ou no roteador.
 - Nenhum mecanismo para contornar bloqueios do WhatsApp é incluído.
-`
+`)
+}
 
-  const files: ConnectorFile[] = [{ name: 'index.js', content: indexJs }]
-  if (configJson !== null) {
+// ---------------------------------------------------------------------------
+// Montagem do pacote
+// ---------------------------------------------------------------------------
+
+/**
+ * Monta o conteúdo de todos os arquivos do pacote do conector.
+ * Quando a chave de integração ativa é conhecida no momento do download, ela é
+ * embutida como config.json: o administrador NÃO edita nenhum arquivo — o
+ * conector já nasce configurado (URL + chave).
+ */
+export function buildConnectorFiles(serverUrl: string, integrationKey?: string): ConnectorFile[] {
+  const url = serverUrl.replace(/\/+$/, '')
+
+  const files: ConnectorFile[] = [{ name: 'index.js', content: buildIndexJs(url) }]
+
+  if (integrationKey) {
+    // JSON.stringify gera "\n" entre propriedades: normaliza para CRLF.
+    const configJson = toCrlfText(
+      JSON.stringify(
+        {
+          server_url: url,
+          integration_key: integrationKey,
+          poll_interval_ms: 60000,
+          heartbeat_ms: 60000,
+        },
+        null,
+        2,
+      ),
+    )
     files.push({ name: 'config.json', content: configJson })
   }
+
   files.push(
-    { name: 'package.json', content: packageJson },
-    { name: 'Instalar.bat', content: installBat },
-    { name: 'Iniciar.bat', content: startBat },
-    { name: 'Parar.bat', content: stopBat },
-    { name: 'Configurar-Inicio-Automatico.bat', content: autoStartBat },
-    { name: 'LEIA-ME.txt', content: readme },
+    { name: 'package.json', content: buildPackageJson() },
+    { name: 'Instalar.bat', content: buildInstallBat() },
+    { name: 'Iniciar.bat', content: buildStartBat() },
+    { name: 'Parar.bat', content: buildStopBat() },
+    { name: 'Configurar-Inicio-Automatico.bat', content: buildAutoStartBat() },
+    { name: 'LEIA-ME.txt', content: buildReadme(url) },
   )
+
+  for (const f of files) assertPackageFile(f.name, f.content)
   return files
+}
+
+function buildPackageJson(): string {
+  return toCrlfText(`{
+  "name": "mhmixx-connector",
+  "version": "0.0.2",
+  "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "whatsapp-web.js": "^1.26.0",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
+`)
 }

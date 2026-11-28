@@ -1,0 +1,231 @@
+// Validação do pacote do conector (bug: .bat com LF/UTF-8 quebravam o cmd.exe).
+// Gera o pacote com buildConnectorFiles, monta o ZIP com createZip, EXTRAI o ZIP
+// byte a byte (conferindo CRC32) e valida cada arquivo extraído:
+//   - nenhum LF que não venha precedido de CR (CRLF puro);
+//   - .bat 100% ASCII visível, sem BOM, com comandos íntegros;
+//   - parênteses balanceados (blocos if ( ... ) do batch);
+//   - config.json continua parseável como JSON.
+// Execução: node scripts/validate-connector-package.mjs
+import { readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { execFileSync } from 'node:child_process'
+import ts from 'typescript'
+
+const require = createRequire(import.meta.url)
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+/** Transpila um arquivo TS do projeto para CommonJS e carrega em memória. */
+function loadTsModule(rel) {
+  const file = path.join(ROOT, rel)
+  const src = readFileSync(file, 'utf8')
+  const js = ts.transpileModule(src, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText
+  const mod = { exports: {} }
+  new Function('exports', 'require', 'module', '__filename', '__dirname', js)(
+    mod.exports,
+    require,
+    mod,
+    file,
+    path.dirname(file),
+  )
+  return mod.exports
+}
+
+const { buildConnectorFiles } = loadTsModule('src/lib/connectorPackage.ts')
+const { createZip } = loadTsModule('src/lib/zip.ts')
+
+// --- CRC32 (mesmo polinômio do zip.ts) --------------------------------------
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    t[i] = c >>> 0
+  }
+  return t
+})()
+function crc32(data) {
+  let crc = 0xffffffff
+  for (let i = 0; i < data.length; i++) crc = CRC_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8)
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+let failures = 0
+const ok = (msg) => console.log('  OK  ' + msg)
+const fail = (msg) => {
+  failures++
+  console.error('  FALHA ' + msg)
+}
+
+// --- Gera o pacote -------------------------------------------------------------
+const SERVER_URL = 'https://mhmixx.goskip.app/'
+const KEY = 'chave-de-teste-0123456789abcdef0123456789abcdef'
+const files = buildConnectorFiles(SERVER_URL, KEY)
+console.log('Pacote gerado: ' + files.map((f) => f.name).join(', '))
+if (files.length !== 7) fail('esperava 7 arquivos, veio ' + files.length)
+
+// --- Valida o conteúdo ANTES do ZIP --------------------------------------------
+function validateContent(name, content) {
+  const bareLf = content.replace(/\r\n/g, '')
+  if (/[\r\n]/.test(bareLf)) fail(`${name}: contém LF sem CR (ou CR órfão) — cmd.exe quebra`)
+  const bytes = new TextEncoder().encode(content)
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) fail(`${name}: contém BOM`)
+  if (name.endsWith('.bat')) {
+    for (let i = 0; i < bytes.length; i++) {
+      if (bytes[i] > 0x7e) {
+        fail(`${name}: byte não-ASCII 0x${bytes[i].toString(16)} na posição ${i}`)
+        break
+      }
+    }
+    const lines = content.split('\r\n')
+    if (lines[0] !== '@echo off')
+      fail(`${name}: primeira linha é "${lines[0]}", esperava "@echo off"`)
+    if (!lines.some((l) => l === 'chcp 65001 >nul')) fail(`${name}: falta "chcp 65001 >nul"`)
+    if (!lines.some((l) => l.startsWith('setlocal'))) fail(`${name}: falta "setlocal"`)
+    const open = (content.match(/\(/g) || []).length
+    const close = (content.match(/\)/g) || []).length
+    if (open !== close) fail(`${name}: parênteses desbalanceados (${open} x ${close})`)
+    // Linhas quebradas no meio de um comando echo/setlocal (o sintoma do bug)
+    const broken = lines.filter((l) => /^(tlocal|ho(\.|\s|$)|errorlevel)/.test(l.trim()))
+    if (broken.length) fail(`${name}: linhas parecem cortadas no meio: ${JSON.stringify(broken)}`)
+    if (!lines.every((l) => l === '' || l === l.trimEnd()))
+      fail(`${name}: linha com espaço antes da quebra`)
+  }
+}
+
+console.log('\nConteúdo dos arquivos (antes do ZIP):')
+for (const f of files) {
+  const before = failures
+  validateContent(f.name, f.content)
+  if (failures === before) ok(f.name)
+}
+
+// index.js gerado precisa ser JavaScript sintaticamente válido (node --check)
+// e manter as construções essenciais do conector (whatsapp-web.js, LocalAuth,
+// QR no terminal, chave via header X-Integration-Key, config.json).
+{
+  const idx = files.find((f) => f.name === 'index.js')
+  if (!idx) {
+    fail('index.js: ausente no pacote')
+  } else {
+    for (const needle of [
+      "require('whatsapp-web.js')",
+      'LocalAuth',
+      'qrcode-terminal',
+      'X-Integration-Key',
+      'config.json',
+      'sendMessage',
+      'message_ack',
+    ]) {
+      if (!idx.content.includes(needle)) fail(`index.js: construção essencial ausente: ${needle}`)
+    }
+    if (idx.content.includes('${'))
+      fail('index.js: interpolação de template sobreviveu no arquivo gerado')
+    const tmpDir = path.join(ROOT, '.qa-connector-tmp')
+    rmSync(tmpDir, { recursive: true, force: true })
+    mkdirSync(tmpDir)
+    const tmpFile = path.join(tmpDir, 'index.js')
+    writeFileSync(tmpFile, idx.content, 'utf8')
+    try {
+      execFileSync(process.execPath, ['--check', tmpFile], { stdio: 'pipe' })
+      ok('index.js: sintaxe válida (node --check)')
+    } catch (e) {
+      fail('index.js: node --check reprovou: ' + String(e.stderr || e.message))
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  }
+}
+
+// Comandos-chave do Instalar.bat e Iniciar.bat (checagem do Node)
+for (const name of ['Instalar.bat', 'Iniciar.bat']) {
+  const bat = files.find((f) => f.name === name)
+  if (!bat) {
+    fail(`${name}: ausente no pacote`)
+    continue
+  }
+  const must = [
+    'where node >nul 2>nul',
+    'if errorlevel 1 (',
+    'for /f "delims=v. " %%V in (\'node --version\') do set "NODE_MAJOR=%%V"',
+    'if !NODE_MAJOR! LSS 18 (',
+  ]
+  for (const m of must) {
+    if (!bat.content.split('\r\n').includes(m)) fail(`${name}: linha esperada ausente: "${m}"`)
+  }
+}
+{
+  const inst = files.find((f) => f.name === 'Instalar.bat')
+  if (inst && inst.content.includes('echo [ERRO] Node.js nao encontrado neste computador.'))
+    ok('Instalar.bat: mensagem de Node ausente intacta')
+  else fail('Instalar.bat: mensagem de Node ausente não encontrada')
+}
+
+// config.json parseável e com a chave embutida
+{
+  const cfg = files.find((f) => f.name === 'config.json')
+  if (!cfg) fail('config.json: ausente apesar de chave informada')
+  else {
+    try {
+      const parsed = JSON.parse(cfg.content)
+      if (parsed.integration_key !== KEY) fail('config.json: chave embutida divergente')
+      else if (parsed.server_url !== 'https://mhmixx.goskip.app')
+        fail('config.json: URL com barra final')
+      else ok('config.json: JSON válido com URL e chave embutidas')
+    } catch (e) {
+      fail('config.json: JSON inválido: ' + e.message)
+    }
+  }
+}
+
+// Sem chave: config.json NÃO vem no pacote (comportamento preservado)
+const noKey = buildConnectorFiles(SERVER_URL)
+if (noKey.some((f) => f.name === 'config.json')) fail('sem chave: config.json não deveria existir')
+else ok('sem chave: pacote vem sem config.json (comportamento preservado)')
+
+// --- Monta o ZIP e EXTRAIR byte a byte conferindo CRC -------------------------
+const blob = createZip(files)
+const zipBuf = Buffer.from(await blob.arrayBuffer())
+console.log('\nZIP montado: ' + zipBuf.length + ' bytes')
+
+const extracted = []
+{
+  let pos = 0
+  let count = 0
+  while (pos + 4 <= zipBuf.length && zipBuf.readUInt32LE(pos) === 0x04034b50) {
+    const method = zipBuf.readUInt16LE(pos + 8)
+    const crcStored = zipBuf.readUInt32LE(pos + 14)
+    const size = zipBuf.readUInt32LE(pos + 18)
+    const nameLen = zipBuf.readUInt16LE(pos + 26)
+    const extraLen = zipBuf.readUInt16LE(pos + 28)
+    const name = zipBuf.toString('utf8', pos + 30, pos + 30 + nameLen)
+    const dataStart = pos + 30 + nameLen + extraLen
+    const data = zipBuf.subarray(dataStart, dataStart + size)
+    if (method !== 0 && method !== 8)
+      fail(`${name}: método ${method}, esperava STORE (0) ou DEFLATE (8)`)
+    const crcActual = crc32(data)
+    if (crcActual !== crcStored) fail(`${name}: CRC diverge (stored ${crcStored} x ${crcActual})`)
+    extracted.push({ name, content: Buffer.from(data).toString('utf8') })
+    pos = dataStart + size
+    count++
+  }
+  if (count !== files.length) fail(`ZIP: ${count} entradas, esperava ${files.length}`)
+  else ok(`ZIP: ${count} entradas extraídas com CRC32 conferido`)
+}
+
+// --- Revalida os bytes EXTRAÍDOS (como se fosse no Windows) -------------------
+console.log('\nConteúdo dos arquivos EXTRAÍDOS do ZIP:')
+for (const f of extracted) {
+  const before = failures
+  validateContent(f.name, f.content)
+  const original = files.find((o) => o.name === f.name)
+  if (original && original.content !== f.content)
+    fail(`${f.name}: conteúdo extraído difere do gerado`)
+  if (failures === before) ok(f.name + ' (extraído)')
+}
+
+console.log(failures === 0 ? '\nTUDO OK' : `\n${failures} FALHA(S)`)
+process.exit(failures === 0 ? 0 : 1)
