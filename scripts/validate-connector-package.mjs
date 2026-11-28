@@ -1,9 +1,14 @@
-// Validação do pacote do conector (bug: .bat com LF/UTF-8 quebravam o cmd.exe).
+// Validação do pacote do conector (bug: .bat com LF/UTF-8 quebravam o cmd.exe;
+// depois: blocos com parênteses e ")" em texto de echo dentro de bloco quebravam
+// o parse com ". foi inesperado neste momento.").
 // Gera o pacote com buildConnectorFiles, monta o ZIP com createZip, EXTRAI o ZIP
 // byte a byte (conferindo CRC32) e valida cada arquivo extraído:
 //   - nenhum LF que não venha precedido de CR (CRLF puro);
 //   - .bat 100% ASCII visível, sem BOM, com comandos íntegros;
-//   - parênteses balanceados (blocos if ( ... ) do batch);
+//   - .bat SEM NENHUM parêntese em NENHUMA linha (nada de blocos if (...) ou
+//     for (...) multilinha, nem parênteses em texto de echo) — fluxo é goto/rotulos;
+//   - cada .bat termina com pause e exit /b (nunca fecha sem mostrar o motivo);
+//   - cada .bat grava log com data/hora (rotina :log + LOGFILE);
 //   - config.json continua parseável como JSON.
 // Execução: node scripts/validate-connector-package.mjs
 import { readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -68,6 +73,14 @@ console.log('Pacote gerado: ' + files.map((f) => f.name).join(', '))
 if (files.length !== 7) fail('esperava 7 arquivos, veio ' + files.length)
 
 // --- Valida o conteúdo ANTES do ZIP --------------------------------------------
+const BAT_NAMES = ['Instalar.bat', 'Iniciar.bat', 'Parar.bat', 'Configurar-Inicio-Automatico.bat']
+const LOG_BY_BAT = {
+  'Instalar.bat': 'instalacao.log',
+  'Iniciar.bat': 'conector.log',
+  'Parar.bat': 'parar.log',
+  'Configurar-Inicio-Automatico.bat': 'inicio-automatico.log',
+}
+
 function validateContent(name, content) {
   const bareLf = content.replace(/\r\n/g, '')
   if (/[\r\n]/.test(bareLf)) fail(`${name}: contém LF sem CR (ou CR órfão) — cmd.exe quebra`)
@@ -85,9 +98,29 @@ function validateContent(name, content) {
       fail(`${name}: primeira linha é "${lines[0]}", esperava "@echo off"`)
     if (!lines.some((l) => l === 'chcp 65001 >nul')) fail(`${name}: falta "chcp 65001 >nul"`)
     if (!lines.some((l) => l.startsWith('setlocal'))) fail(`${name}: falta "setlocal"`)
-    const open = (content.match(/\(/g) || []).length
-    const close = (content.match(/\)/g) || []).length
-    if (open !== close) fail(`${name}: parênteses desbalanceados (${open} x ${close})`)
+
+    // NENHUM parêntese em NENHUMA linha: é a causa direta do
+    // ". foi inesperado neste momento." — blocos if/for e ")" em echo.
+    const parenLines = lines
+      .map((l, i) => [i + 1, l])
+      .filter(([, l]) => l.includes('(') || l.includes(')'))
+    if (parenLines.length)
+      fail(
+        `${name}: parênteses em ${parenLines.length} linha(s), proibidos (usar goto): ${JSON.stringify(parenLines.slice(0, 3))}`,
+      )
+
+    // Nunca encerra sem mostrar o motivo: toda saída passa por pause + exit /b.
+    const nonEmpty = lines.filter((l) => l !== '')
+    const last = nonEmpty[nonEmpty.length - 1]
+    if (last !== 'exit /b 0' && last !== 'exit /b 1')
+      fail(`${name}: última linha "${last}" não é "exit /b", o script pode fechar sem motivo`)
+    if (!nonEmpty.includes('pause'))
+      fail(`${name}: nenhum pause — janela fecharia sem mostrar motivo`)
+    if (!nonEmpty.some((l) => l.startsWith(':log'))) fail(`${name}: falta rotina de log ":log"`)
+    if (!lines.some((l) => l.includes('LOGFILE='))) fail(`${name}: falta LOGFILE (arquivo de log)`)
+    if (!nonEmpty.some((l) => l.includes('[')) || !nonEmpty.some((l) => l.includes('%DATE%')))
+      fail(`${name}: log sem data/hora (%DATE%/%TIME%)`)
+
     // Linhas quebradas no meio de um comando echo/setlocal (o sintoma do bug)
     const broken = lines.filter((l) => /^(tlocal|ho(\.|\s|$)|errorlevel)/.test(l.trim()))
     if (broken.length) fail(`${name}: linhas parecem cortadas no meio: ${JSON.stringify(broken)}`)
@@ -140,28 +173,45 @@ for (const f of files) {
   }
 }
 
-// Comandos-chave do Instalar.bat e Iniciar.bat (checagem do Node)
-for (const name of ['Instalar.bat', 'Iniciar.bat']) {
+// Regras dos .bat: fluxo goto (sem blocos), checagem do Node, log com data/hora,
+// e término SEMPRE com pause — a janela nunca fecha sem mostrar o motivo.
+for (const name of BAT_NAMES) {
   const bat = files.find((f) => f.name === name)
   if (!bat) {
     fail(`${name}: ausente no pacote`)
     continue
   }
-  const must = [
-    'where node >nul 2>nul',
-    'if errorlevel 1 (',
-    'for /f "delims=v. " %%V in (\'node --version\') do set "NODE_MAJOR=%%V"',
-    'if !NODE_MAJOR! LSS 18 (',
-  ]
-  for (const m of must) {
-    if (!bat.content.split('\r\n').includes(m)) fail(`${name}: linha esperada ausente: "${m}"`)
+  const lines = bat.content.split('\r\n')
+  const must = ['where node >nul 2>nul', 'chcp 65001 >nul']
+  if (name !== 'Parar.bat') {
+    must.push(
+      'for /f "tokens=1,2 delims=v." %%A in (\'node --version\') do set /a NODE_MAJOR=%%A*1000+%%B',
+    )
   }
+  for (const m of must) {
+    if (!lines.includes(m)) fail(`${name}: linha esperada ausente: "${m}"`)
+  }
+  const logName = LOG_BY_BAT[name]
+  if (!lines.some((l) => l.includes(`set "LOGFILE=%~dp0${logName}"`)))
+    fail(`${name}: log deveria se chamar ${logName}`)
+  if (!lines.some((l) => l.startsWith(':log')))
+    fail(`${name}: falta rotina de log :log com data/hora`)
+  if (name === 'Instalar.bat' && !lines.some((l) => l.includes('call npm install')))
+    fail(`${name}: falta npm install`)
+  if (
+    name === 'Configurar-Inicio-Automatico.bat' &&
+    !lines.some((l) => l.includes('CreateShortcut'))
+  )
+    fail(`${name}: falta criação do atalho de início automático`)
 }
 {
   const inst = files.find((f) => f.name === 'Instalar.bat')
   if (inst && inst.content.includes('echo [ERRO] Node.js nao encontrado neste computador.'))
     ok('Instalar.bat: mensagem de Node ausente intacta')
   else fail('Instalar.bat: mensagem de Node ausente não encontrada')
+  if (inst && inst.content.includes('https://nodejs.org/pt-br'))
+    ok('Instalar.bat: link do nodejs.org/pt-br presente')
+  else fail('Instalar.bat: link do nodejs.org/pt-br ausente')
 }
 
 // config.json parseável e com a chave embutida

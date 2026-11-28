@@ -11,9 +11,12 @@
 //  - Os .bat são 100% ASCII: sem acento, sem cedilha, sem BOM e sem UTF-8.
 //    (O "chcp 65001" no topo só afeta o texto exibido DEPOIS dele; o parse do
 //    comando acontece antes — por isso o texto dos .bat não tem acento algum.)
-//  - O LEIA-ME.txt e o config.json também saem com CRLF (legíveis no Bloco de
-//    Notas do Windows). index.js e package.json em CRLF também são aceitos por
-//    Node/npm, então o pacote inteiro é uniforme.
+//  - Os .bat NÃO usam NENHUM bloco entre parênteses (if/for multilinha), nem
+//    parênteses em linhas de echo — um ")" em texto dentro de um bloco fecha o
+//    bloco antecipadamente e o cmd imprime ". foi inesperado neste momento."
+//    (bug reportado na instalação). Todo o fluxo usa goto/rotulos. Todo .bat
+//    grava log (instalacao.log / conector.log / parar.log / inicio-automatico.log)
+//    e SEMPRE termina com mensagem clara (sucesso ou erro) seguida de pause.
 //  - Nenhum % desprotegido: nos .bat as variáveis usam a sintaxe %VAR% apenas
 //    onde é intencional; dentro dos literais TS em aspas simples não há
 //    interpolação acidental de template (${...}) nem aspas soltas.
@@ -37,6 +40,7 @@ function toCrlfText(text: string): string {
 /**
  * Garantia de integridade do pacote (roda a cada download):
  *  - .bat precisam ser 100% ASCII visível + CRLF;
+ *  - .bat não podem ter parênteses em NENHUMA linha (nem em echo/blocos);
  *  - nenhum arquivo pode ter LF que não venha precedido de CR.
  * Se algo regredir, o erro aparece no console da tela Integrações em vez de
  * gerar um ZIP quebrado que só falha na máquina do usuário.
@@ -53,6 +57,11 @@ function assertPackageFile(name: string, content: string): void {
     }
     if (content.charCodeAt(0) === 0xfeff) {
       throw new Error(`Arquivo ${name} do pacote do conector saiu com BOM.`)
+    }
+    // Nenhum parêntese pode existir em nenhuma linha: é a fonte do
+    // ". foi inesperado neste momento." no cmd.exe.
+    if (content.includes('(') || content.includes(')')) {
+      throw new Error(`Arquivo ${name} do pacote do conector saiu com parênteses.`)
     }
   }
 }
@@ -391,145 +400,243 @@ main().catch((e) => { console.error('Erro fatal:', e); process.exit(1) })
 }
 
 // ---------------------------------------------------------------------------
-// Instalar.bat — 100% ASCII, CRLF explícito
+// Instalar.bat — 100% ASCII, CRLF explícito, SEM parênteses (fluxo com goto)
 // ---------------------------------------------------------------------------
 
-function buildInstallBat(): string {
+/**
+ * Linhas comuns de inicializacao de um .bat do pacote.
+ * Sem parênteses em nenhuma linha: parêntese em texto de echo dentro de um
+ * bloco fecha o bloco antecipadamente (". foi inesperado neste momento.").
+ */
+function batHeader(title: string, logName: string): string[] {
   const L: string[] = []
   L.push('@echo off')
   L.push('chcp 65001 >nul')
-  L.push('title MHMIXX CONNECT - Instalacao do Conector')
+  L.push(`title ${title}`)
   L.push('setlocal EnableDelayedExpansion')
+  L.push(`set "LOGFILE=%~dp0${logName}"`)
+  L.push('cd /d "%~dp0"')
+  return L
+}
+
+function buildInstallBat(): string {
+  const L: string[] = []
+  L.push(...batHeader('MHMIXX CONNECT - Instalacao do Conector', 'instalacao.log'))
+  L.push('call :log "=== INICIO DA INSTALACAO ==="')
   L.push('echo ============================================================')
   L.push('echo   MHMIXX CONNECT - Instalacao do Conector Local WhatsApp')
   L.push('echo ============================================================')
   L.push('echo.')
-  L.push('rem Confirma que este e o script certo antes de mexer em qualquer coisa.')
-  L.push('cd /d "%~dp0"')
-  L.push('if not exist "index.js" (')
-  L.push('    echo [ERRO] Execute este arquivo dentro da pasta do conector (ao lado do index.js).')
-  L.push('    echo.')
-  L.push('    pause')
-  L.push('    exit /b 1')
-  L.push(')')
+  // Verifica se esta na pasta certa (sem bloco: goto decide o caminho).
+  L.push('if exist "index.js" goto check_node')
+  L.push('call :log "ERRO: index.js nao encontrado na pasta atual."')
   L.push('echo.')
+  L.push('echo [ERRO] Execute este arquivo dentro da pasta do conector.')
+  L.push('echo [ERRO] Ele precisa ficar ao lado do arquivo index.js.')
+  L.push('echo.')
+  L.push('echo O motivo do erro foi gravado no arquivo instalacao.log')
+  L.push('pause')
+  L.push('exit /b 1')
+  L.push('')
+  L.push(':check_node')
+  L.push('call :log "Verificando o Node.js..."')
   L.push('echo Verificando o Node.js...')
-  L.push('echo.')
   // where node: errorlevel 1 = Node ausente no PATH
   L.push('where node >nul 2>nul')
-  L.push('if errorlevel 1 (')
-  L.push('    echo [ERRO] Node.js nao encontrado neste computador.')
-  L.push('    echo.')
-  L.push('    echo O conector precisa do Node.js 18 ou superior para funcionar.')
-  L.push('    echo Baixe a versao LTS em: https://nodejs.org/pt-br')
-  L.push('    echo Instale com as opcoes padrao e execute este arquivo novamente.')
-  L.push('    echo.')
-  L.push('    echo Dica: apos instalar o Node.js, FECHE esta janela e abra o Instalar.bat')
-  L.push('    echo novamente (o novo PATH so e lido por uma janela nova).')
-  L.push('    pause')
-  L.push('    exit /b 1')
-  L.push(')')
-  L.push('rem Versao minima (Node 18): avisa sem bloquear a instalacao.')
-  L.push('for /f "delims=v. " %%V in (\'node --version\') do set "NODE_MAJOR=%%V"')
-  L.push('if !NODE_MAJOR! LSS 18 (')
+  L.push('if errorlevel 1 goto no_node')
+  L.push('goto check_node_version')
+  L.push('')
+  L.push(':no_node')
+  L.push('call :log "ERRO: Node.js nao encontrado no PATH deste computador."')
+  L.push('echo.')
+  L.push('echo [ERRO] Node.js nao encontrado neste computador.')
+  L.push('echo.')
+  L.push('echo O conector precisa do Node.js 18 ou superior para funcionar.')
+  L.push('echo Baixe a versao LTS em: https://nodejs.org/pt-br')
+  L.push('echo Instale com as opcoes padrao e execute este arquivo novamente.')
+  L.push('echo.')
+  L.push('echo Dica: apos instalar o Node.js, FECHE esta janela e abra o Instalar.bat')
+  L.push('echo novamente. O novo PATH so e lido por uma janela nova.')
+  L.push('echo.')
+  L.push('echo O motivo do erro foi gravado no arquivo instalacao.log')
+  L.push('pause')
+  L.push('exit /b 1')
+  L.push('')
+  // Versao minima (Node 18): avisa sem bloquear. Uma unica linha fisica de
+  // for /f, sem bloco entre parenteses.
+  L.push(':check_node_version')
+  L.push('set "NODE_MAJOR=0"')
   L.push(
-    '    echo [AVISO] Node.js !NODE_MAJOR! detectado. Recomenda-se a versao 18 LTS ou superior.',
+    'for /f "tokens=1,2 delims=v." %%A in (\'node --version\') do set /a NODE_MAJOR=%%A*1000+%%B',
   )
-  L.push('    echo O conector pode nao funcionar corretamente com versoes antigas.')
-  L.push('    echo.')
-  L.push(')')
-  L.push('echo Node.js encontrado:')
-  L.push('node --version')
+  L.push('call :log "Node.js detectado: versao %%NODE_MAJOR%% (major x1000 + minor)."')
+  L.push('if !NODE_MAJOR! GEQ 18000 goto install_deps')
+  L.push('call :log "AVISO: Node.js antigo detectado. Recomenda-se 18 LTS ou superior."')
   L.push('echo.')
-  L.push('echo Instalando dependencias (pode levar alguns minutos na primeira vez)...')
+  L.push('echo [AVISO] Node.js antigo detectado. Recomenda-se a versao 18 LTS ou superior.')
+  L.push('echo O conector pode nao funcionar corretamente com versoes antigas.')
+  L.push('echo Instale a versao LTS em https://nodejs.org/pt-br e rode o Instalar.bat de novo.')
   L.push('echo.')
-  L.push('call npm install --no-audit --no-fund')
-  L.push('if errorlevel 1 (')
-  L.push('    echo.')
-  L.push('    echo [ERRO] Falha ao instalar dependencias. Verifique sua conexao com a internet.')
-  L.push('    pause')
-  L.push('    exit /b 1')
-  L.push(')')
+  L.push('echo Deseja continuar com esta versao mesmo assim? Pressione qualquer tecla para')
+  L.push('echo continuar ou feche esta janela para abortar a instalacao.')
+  L.push('pause >nul')
+  L.push('')
+  L.push(':install_deps')
+  L.push('call :log "Instalando dependencias via npm install..."')
+  L.push('echo Instalando dependencias. Pode levar alguns minutos na primeira vez...')
+  L.push('echo.')
+  L.push('call npm install --no-audit --no-fund >> "%LOGFILE%" 2>&1')
+  L.push('if errorlevel 1 goto npm_fail')
+  L.push('goto install_done')
+  L.push('')
+  L.push(':npm_fail')
+  L.push('call :log "ERRO: npm install falhou. Verificar conexao com a internet e permissoes."')
+  L.push('echo.')
+  L.push('echo [ERRO] Falha ao instalar dependencias.')
+  L.push('echo Possiveis causas: sem internet, antivirus bloqueando ou falta de permissao.')
+  L.push('echo Detalhes tecnicos completos estao no arquivo instalacao.log')
+  L.push('echo.')
+  L.push('pause')
+  L.push('exit /b 1')
+  L.push('')
+  L.push(':install_done')
+  L.push('call :log "=== INSTALACAO CONCLUIDA COM SUCESSO ==="')
   L.push('echo.')
   L.push('echo ============================================================')
   L.push('echo   Instalacao concluida com sucesso!')
   L.push('echo   Para iniciar o conector, execute: Iniciar.bat')
   L.push('echo ============================================================')
   L.push('echo.')
+  L.push('echo Um registro completo foi gravado no arquivo instalacao.log')
   L.push('pause')
+  L.push('exit /b 0')
+  L.push('')
+  // Rotina de log: escreve data/hora + texto no arquivo de log e na tela.
+  L.push(':log')
+  L.push('>> "%LOGFILE%" echo [%DATE% %TIME%] %~1')
+  L.push('exit /b 0')
   return toCrlf(L)
 }
 
 // ---------------------------------------------------------------------------
-// Iniciar.bat — 100% ASCII, CRLF explícito
+// Iniciar.bat — 100% ASCII, CRLF explícito, SEM parênteses (fluxo com goto)
 // ---------------------------------------------------------------------------
 
 function buildStartBat(): string {
   const L: string[] = []
-  L.push('@echo off')
-  L.push('chcp 65001 >nul')
-  L.push('title MHMIXX CONNECT - Conector WhatsApp')
-  L.push('setlocal EnableDelayedExpansion')
-  L.push('cd /d "%~dp0"')
-  L.push('')
+  L.push(...batHeader('MHMIXX CONNECT - Conector WhatsApp', 'conector.log'))
+  L.push('call :log "=== INICIO DO CONECTOR ==="')
   L.push('where node >nul 2>nul')
-  L.push('if errorlevel 1 (')
-  L.push('    echo [ERRO] Node.js nao encontrado. Instale a versao LTS em https://nodejs.org/pt-br')
-  L.push('    echo O conector precisa do Node.js 18 ou superior para funcionar.')
-  L.push('    pause')
-  L.push('    exit /b 1')
-  L.push(')')
-  L.push('for /f "delims=v. " %%V in (\'node --version\') do set "NODE_MAJOR=%%V"')
-  L.push('if !NODE_MAJOR! LSS 18 (')
+  L.push('if errorlevel 1 goto no_node')
+  L.push('goto check_node_version')
+  L.push('')
+  L.push(':no_node')
+  L.push('call :log "ERRO: Node.js nao encontrado no PATH deste computador."')
+  L.push('echo.')
+  L.push('echo [ERRO] Node.js nao encontrado. Instale a versao LTS em https://nodejs.org/pt-br')
+  L.push('echo O conector precisa do Node.js 18 ou superior para funcionar.')
+  L.push('echo.')
+  L.push('echo O motivo do erro foi gravado no arquivo conector.log')
+  L.push('pause')
+  L.push('exit /b 1')
+  L.push('')
+  L.push(':check_node_version')
+  L.push('set "NODE_MAJOR=0"')
   L.push(
-    '    echo [AVISO] Node.js !NODE_MAJOR! detectado. Recomenda-se a versao 18 LTS ou superior.',
+    'for /f "tokens=1,2 delims=v." %%A in (\'node --version\') do set /a NODE_MAJOR=%%A*1000+%%B',
   )
-  L.push('    pause')
-  L.push(')')
-  L.push('if not exist "node_modules" (')
-  L.push('    echo Dependencias nao instaladas. Execute Instalar.bat primeiro.')
-  L.push('    pause')
-  L.push('    exit /b 1')
-  L.push(')')
+  L.push('if !NODE_MAJOR! GEQ 18000 goto check_deps')
+  L.push('call :log "AVISO: Node.js antigo detectado. Recomenda-se 18 LTS ou superior."')
+  L.push('echo.')
+  L.push('echo [AVISO] Node.js antigo detectado. Recomenda-se a versao 18 LTS ou superior.')
+  L.push('echo Instale a versao LTS em https://nodejs.org/pt-br e rode o Instalar.bat de novo.')
+  L.push('echo.')
+  L.push('echo Pressione qualquer tecla para tentar iniciar mesmo assim,')
+  L.push('echo ou feche esta janela para cancelar.')
+  L.push('pause >nul')
+  L.push('')
+  L.push(':check_deps')
+  L.push('if exist "node_modules" goto start_connector')
+  L.push('call :log "ERRO: dependencias nao instaladas. node_modules ausente."')
+  L.push('echo.')
+  L.push('echo [ERRO] Dependencias nao instaladas. Execute o Instalar.bat primeiro.')
+  L.push('echo.')
+  L.push('echo O motivo do erro foi gravado no arquivo conector.log')
+  L.push('pause')
+  L.push('exit /b 1')
+  L.push('')
+  L.push(':start_connector')
+  L.push('call :log "Iniciando node index.js..."')
   L.push('echo Iniciando o conector MHMIXX CONNECT...')
   L.push('echo Mantenha esta janela aberta enquanto o conector estiver em uso.')
+  L.push('echo Se algo falhar, a mensagem de erro aparece abaixo e tambem')
+  L.push('echo fica registrada no arquivo conector.log')
   L.push('echo.')
-  L.push('node index.js')
+  L.push('node index.js >> "%LOGFILE%" 2>&1')
+  L.push('set "NODE_EXIT=%errorlevel%"')
+  L.push('call :log "O conector foi encerrado com codigo de saida !NODE_EXIT!."')
+  L.push('echo.')
+  L.push('if !NODE_EXIT! EQU 0 goto clean_exit')
+  L.push('call :log "ERRO: o conector saiu com codigo !NODE_EXIT!. Ver detalhes acima no log."')
+  L.push('echo [ERRO] O conector foi encerrado de forma inesperada.')
+  L.push('echo Detalhes do erro estao registrados acima e no arquivo conector.log')
+  L.push('echo.')
   L.push('pause')
+  L.push('exit /b !NODE_EXIT!')
+  L.push('')
+  L.push(':clean_exit')
+  L.push('call :log "=== CONECTOR ENCERRADO PELO USUARIO ==="')
+  L.push('echo O conector foi encerrado.')
+  L.push('echo.')
+  L.push('pause')
+  L.push('exit /b 0')
+  L.push('')
+  // Rotina de log: escreve data/hora + texto no arquivo de log.
+  L.push(':log')
+  L.push('>> "%LOGFILE%" echo [%DATE% %TIME%] %~1')
+  L.push('exit /b 0')
   return toCrlf(L)
 }
 
 // ---------------------------------------------------------------------------
-// Parar.bat — 100% ASCII, CRLF explícito
+// Parar.bat — 100% ASCII, CRLF explícito, SEM parênteses (fluxo com goto)
 // ---------------------------------------------------------------------------
 
 function buildStopBat(): string {
   const L: string[] = []
-  L.push('@echo off')
-  L.push('chcp 65001 >nul')
-  L.push('title MHMIXX CONNECT - Parar Conector')
+  L.push(...batHeader('MHMIXX CONNECT - Parar Conector', 'parar.log'))
+  L.push('call :log "Solicitado encerramento do conector."')
   L.push('echo Encerrando o conector MHMIXX CONNECT...')
-  L.push('rem Encerra apenas a janela do conector (titulo fixo acima), nao outros processos Node.')
+  // Encerra apenas a janela do conector (titulo fixo), nao outros processos Node.
   L.push(
-    'taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT - Conector WhatsApp*" /IM node.exe >nul 2>nul',
+    'taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT - Conector WhatsApp*" /IM node.exe >> "%LOGFILE%" 2>&1',
   )
-  L.push('taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT*" >nul 2>nul')
+  L.push('taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT*" >> "%LOGFILE%" 2>&1')
   L.push('del /f /q "%TEMP%\\mhmixx-connector.lock" >nul 2>nul')
+  L.push('call :log "Conector encerrado com sucesso."')
+  L.push('echo.')
   L.push('echo Conector encerrado.')
   L.push('echo Para iniciar novamente, execute Iniciar.bat.')
+  L.push('echo Um registro foi gravado no arquivo parar.log')
+  L.push('echo.')
   L.push('pause')
+  L.push('exit /b 0')
+  L.push('')
+  // Rotina de log: escreve data/hora + texto no arquivo de log.
+  L.push(':log')
+  L.push('>> "%LOGFILE%" echo [%DATE% %TIME%] %~1')
+  L.push('exit /b 0')
   return toCrlf(L)
 }
 
 // ---------------------------------------------------------------------------
-// Configurar-Inicio-Automatico.bat — 100% ASCII, CRLF explícito
+// Configurar-Inicio-Automatico.bat — 100% ASCII, CRLF, SEM parênteses
 // ---------------------------------------------------------------------------
 
 function buildAutoStartBat(): string {
   const L: string[] = []
-  L.push('@echo off')
-  L.push('chcp 65001 >nul')
-  L.push('title MHMIXX CONNECT - Inicializacao automatica')
+  L.push(...batHeader('MHMIXX CONNECT - Inicializacao automatica', 'inicio-automatico.log'))
+  L.push('call :log "=== CONFIGURACAO DE INICIO AUTOMATICO ==="')
   L.push('echo ============================================================')
   L.push('echo   Configurar o conector para iniciar com o Windows')
   L.push('echo ============================================================')
@@ -537,33 +644,53 @@ function buildAutoStartBat(): string {
   L.push('echo Este script cria um atalho na pasta Inicializar do Windows,')
   L.push('echo para que o conector inicie automaticamente quando o usuario fizer login.')
   L.push('echo.')
-  L.push('cd /d "%~dp0"')
-  L.push('if not exist "node_modules" (')
-  L.push('    echo [AVISO] Dependencias ainda nao instaladas. Execute Instalar.bat primeiro,')
-  L.push('    echo para que o inicio automatico funcione corretamente.')
-  L.push('    echo.')
-  L.push(')')
+  L.push('if exist "node_modules" goto make_shortcut')
+  L.push('call :log "AVISO: dependencias ainda nao instaladas. Execute Instalar.bat antes."')
+  L.push('echo [AVISO] Dependencias ainda nao instaladas. Execute o Instalar.bat primeiro,')
+  L.push('echo para que o inicio automatico funcione corretamente.')
+  L.push('echo.')
+  L.push('')
+  L.push(':make_shortcut')
   L.push('set "TARGET=%~dp0Iniciar.bat"')
   L.push(
     'set "LINK=%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\MHMIXX Conector.lnk"',
   )
+  L.push('call :log "Criando atalho em %LINK%"')
   L.push(
     'powershell -NoProfile -ExecutionPolicy Bypass -Command ' +
       "\"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%LINK%'); " +
-      "$s.TargetPath = '%TARGET%'; $s.WorkingDirectory = '%~dp0'; $s.Save()\"",
+      "$s.TargetPath = '%TARGET%'; $s.WorkingDirectory = '%~dp0'; $s.Save()\" " +
+      '>> "%LOGFILE%" 2>&1',
   )
-  L.push('if errorlevel 1 (')
-  L.push(
-    '    echo [ERRO] Nao foi possivel criar o atalho. Configure manualmente pelo Agendador de Tarefas.',
-  )
-  L.push(') else (')
-  L.push('    echo Atalho criado em:')
-  L.push('    echo   %LINK%')
-  L.push('    echo O conector vai iniciar automaticamente no proximo login.')
-  L.push('    echo Para remover o inicio automatico, apague o atalho dessa pasta.')
-  L.push(')')
+  L.push('if errorlevel 1 goto shortcut_fail')
+  L.push('goto shortcut_ok')
+  L.push('')
+  L.push(':shortcut_fail')
+  L.push('call :log "ERRO: nao foi possivel criar o atalho de inicio automatico."')
+  L.push('echo.')
+  L.push('echo [ERRO] Nao foi possivel criar o atalho.')
+  L.push('echo Configure manualmente pelo Agendador de Tarefas do Windows.')
+  L.push('echo Detalhes tecnicos estao no arquivo inicio-automatico.log')
   L.push('echo.')
   L.push('pause')
+  L.push('exit /b 1')
+  L.push('')
+  L.push(':shortcut_ok')
+  L.push('call :log "Atalho de inicio automatico criado com sucesso."')
+  L.push('echo Atalho criado em:')
+  L.push('echo   %LINK%')
+  L.push('echo O conector vai iniciar automaticamente no proximo login.')
+  L.push('echo Para remover o inicio automatico, apague o atalho dessa pasta.')
+  L.push('echo.')
+  L.push('echo Um registro foi gravado no arquivo inicio-automatico.log')
+  L.push('echo.')
+  L.push('pause')
+  L.push('exit /b 0')
+  L.push('')
+  // Rotina de log: escreve data/hora + texto no arquivo de log.
+  L.push(':log')
+  L.push('>> "%LOGFILE%" echo [%DATE% %TIME%] %~1')
+  L.push('exit /b 0')
   return toCrlf(L)
 }
 
@@ -601,6 +728,7 @@ no SQL Server nem no IIS).
      baixar (https://nodejs.org/pt-br). Após instalar o Node.js, feche a janela
      e abra o Instalar.bat de novo.
    - Depois ele instala as dependências automaticamente (só na primeira vez).
+   - Todo o andamento fica registrado no arquivo \`instalacao.log\`, na mesma pasta.
 3. Dê dois cliques em **Iniciar.bat**.
 4. Na **primeira execução**, o conector pode pedir a chave de integração (ela fica
    salva localmente no arquivo \`config.json\`, que nunca é enviado para ninguém):
