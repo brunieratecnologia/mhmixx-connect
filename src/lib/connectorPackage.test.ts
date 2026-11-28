@@ -1,6 +1,8 @@
 // Teste de QA: regras críticas dos .bat do pacote do conector v0.0.2.
 // Espelha a validação do pacote, mas usando o runner de testes do projeto:
-//  - NENHUM parêntese em NENHUMA linha (causa de ". foi inesperado neste momento.");
+//  - NENHUM parêntese em linha de echo nem bloco multilinha if/for (a causa real
+//    de ". foi inesperado neste momento." — parênteses em `for /f ... in ('cmd')`
+//    e no PowerShell são sintaxe OBRIGATÓRIA e ficam);
 //  - todo .bat termina com "exit /b" e tem pause — nunca fecha sem mostrar o motivo;
 //  - cada .bat grava log com data/hora (rotina :log + LOGFILE);
 //  - CRLF puro, ASCII, sem BOM, chcp 65001, where node, nodejs.org/pt-br.
@@ -44,10 +46,15 @@ describe('pacote do conector — scripts .bat', () => {
     expect(cfg.server_url).toBe('https://mhmixx.goskip.app')
   })
 
-  it.each(BAT_NAMES)('%s: sem NENHUM parêntese, CRLF puro, ASCII, sem BOM', (name) => {
+  it.each(BAT_NAMES)('%s: sem parêntese em echo/bloco, CRLF puro, ASCII, sem BOM', (name) => {
     const content = files.find((f) => f.name === name)!.content
-    expect(content.includes('(')).toBe(false)
-    expect(content.includes(')')).toBe(false)
+    const lines = content.split('\r\n')
+    for (const line of lines) {
+      const t = line.trim()
+      if (/^@?echo\b/i.test(t)) expect(/[()]/.test(t)).toBe(false)
+      expect(/\(\s*$/.test(t)).toBe(false)
+      expect(/^\s*\)/.test(t)).toBe(false)
+    }
     expect(/\r?\n/.test(content.replace(/\r\n/g, ''))).toBe(false)
     expect(content).not.toMatch(/[^\x20-\x7E\r\n]/)
     expect(content.charCodeAt(0)).not.toBe(0xfeff)

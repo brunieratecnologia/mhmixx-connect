@@ -132,6 +132,7 @@ export default function Integracoes() {
 
   // Download do pacote do conector
   const [downloadBusy, setDownloadBusy] = useState(false)
+  const [downloadMsg, setDownloadMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
   // Envio de teste
   const [testOpen, setTestOpen] = useState(false)
@@ -193,16 +194,29 @@ export default function Integracoes() {
   const handleDownload = async () => {
     if (downloadBusy) return
     setDownloadBusy(true)
+    setDownloadMsg(null)
     try {
       const serverUrl = pb.baseUrl
       const files = buildConnectorFiles(serverUrl, hasKey ? data!.integration_key : undefined)
       const blob = await createZip(files)
       downloadZip(blob, 'mhmixx-conector-whatsapp.zip')
-      await logAudit('download_connector', 'integrations_config', data?.id || '', {
-        files: files.map((f) => f.name),
+      setDownloadMsg({
+        ok: true,
+        text: 'Pacote do conector gerado! Verifique a pasta de downloads do navegador (mhmixx-conector-whatsapp.zip).',
       })
+      logAudit('download_connector', 'integrations_config', data?.id || '', {
+        files: files.map((f) => f.name),
+      }).catch(() => undefined)
     } catch (e) {
       console.error('Erro ao gerar o pacote do conector:', e)
+      setDownloadMsg({
+        ok: false,
+        text:
+          'Não foi possível gerar o pacote do conector. ' +
+          (e instanceof Error && e.message
+            ? 'Motivo: ' + e.message
+            : 'Tente novamente em instantes.'),
+      })
     } finally {
       setDownloadBusy(false)
     }
@@ -595,6 +609,18 @@ export default function Integracoes() {
                   )}
                   Baixar conector (.zip)
                 </Button>
+                {downloadMsg && (
+                  <p
+                    role="status"
+                    className={`text-[11px] p-2.5 rounded-lg border ${
+                      downloadMsg.ok
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-red-50 text-red-700 border-red-200'
+                    }`}
+                  >
+                    {downloadMsg.text}
+                  </p>
+                )}
               </div>
 
               {/* Pausar/retomar + modo */}

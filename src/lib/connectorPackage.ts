@@ -40,10 +40,20 @@ function toCrlfText(text: string): string {
 /**
  * Garantia de integridade do pacote (roda a cada download):
  *  - .bat precisam ser 100% ASCII visível + CRLF;
- *  - .bat não podem ter parênteses em NENHUMA linha (nem em echo/blocos);
+ *  - .bat não podem ter parêntese em linha de ECHO — a única fonte real do
+ *    ". foi inesperado neste momento." é um ")" em TEXTO de echo dentro de um
+ *    bloco if/for (fecha o bloco antecipadamente). Como este pacote não usa
+ *    nenhum bloco (fluxo 100% goto/rótulos), nenhum echo precisa de parêntese;
+ *  - .bat não podem abrir/fechar bloco multilinha (nenhuma linha termina em
+ *    "(" abrindo bloco ou começa com ")");
  *  - nenhum arquivo pode ter LF que não venha precedido de CR.
- * Se algo regredir, o erro aparece no console da tela Integrações em vez de
- * gerar um ZIP quebrado que só falha na máquina do usuário.
+ * Parênteses em linhas NÃO-echo são legítimos e obrigatórios: o cmd.exe exige
+ * parênteses na sintaxe do `for /f ... in ('comando')` e o PowerShell do
+ * Configurar-Inicio-Automatico.bat usa (New-Object -ComObject ...). A regra
+ * anterior de "nenhum parêntese em NENHUMA linha" impedia o próprio gerador de
+ * produzir o pacote — todo download falhava em silêncio (bug corrigido).
+ * Se algo regredir, o erro é lançado ANTES de gerar o ZIP e a tela Integrações
+ * exibe a mensagem em português — nunca falha silenciosa.
  */
 function assertPackageFile(name: string, content: string): void {
   // Remove todos os CRLF válidos: o que sobrar de CR ou LF é quebra órfã.
@@ -58,10 +68,20 @@ function assertPackageFile(name: string, content: string): void {
     if (content.charCodeAt(0) === 0xfeff) {
       throw new Error(`Arquivo ${name} do pacote do conector saiu com BOM.`)
     }
-    // Nenhum parêntese pode existir em nenhuma linha: é a fonte do
-    // ". foi inesperado neste momento." no cmd.exe.
-    if (content.includes('(') || content.includes(')')) {
-      throw new Error(`Arquivo ${name} do pacote do conector saiu com parênteses.`)
+    for (const rawLine of content.split('\r\n')) {
+      const line = rawLine.trim()
+      // a) Parêntese em texto de echo é a fonte do bug do cmd.exe.
+      if (/^@?echo\b/i.test(line) && /[()]/.test(line)) {
+        throw new Error(
+          `Arquivo ${name} do pacote do conector tem parêntese em linha de echo: "${line}".`,
+        )
+      }
+      // b) Nenhuma linha pode abrir/fechar bloco multilinha (fluxo goto/rótulos).
+      if (/\(\s*$/.test(line) || /^\s*\)/.test(line)) {
+        throw new Error(
+          `Arquivo ${name} do pacote do conector usa bloco multilinha entre parênteses: "${line}".`,
+        )
+      }
     }
   }
 }
