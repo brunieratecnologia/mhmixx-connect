@@ -13,12 +13,21 @@ export interface ConnectUser extends RecordModel {
   active?: boolean
 }
 
+interface LoginOptions {
+  /** "Manter conectado": gera authToken de 30 dias (duration=2592000). */
+  keepLoggedIn?: boolean
+}
+
 interface AuthContextType {
   user: ConnectUser | null
   loading: boolean
   profile: UserProfile
   unitId?: string
-  login: (email: string, pass: string) => Promise<{ success: boolean; error?: string }>
+  login: (
+    email: string,
+    pass: string,
+    options?: LoginOptions,
+  ) => Promise<{ success: boolean; error?: string }>
   logout: () => void
   refreshUser: () => Promise<void>
 }
@@ -64,9 +73,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }
 
-  const login = async (email: string, pass: string) => {
+  const login = async (email: string, pass: string, options?: LoginOptions) => {
     try {
-      const authData = await pb.collection('users').authWithPassword(email.trim(), pass)
+      // PocketBase: duration do authToken em SEGUNDOS. 30 dias = 2592000 s
+      // (limite máximo da coleção users foi elevado para 30 dias na migração 0005).
+      const authData = await pb.collection('users').authWithPassword(email.trim(), pass, {
+        ...(options?.keepLoggedIn ? { duration: 30 * 24 * 60 * 60 } : {}),
+      })
       if (authData.record) {
         const u = authData.record as ConnectUser
         setUser({

@@ -4,6 +4,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import { Checkbox } from '@/components/ui/checkbox'
 import { AlertCircle, Lock, Mail, Eye, EyeOff, Loader2 } from 'lucide-react'
 
 export default function Login() {
@@ -13,6 +14,9 @@ export default function Login() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  // "Manter conectado" MARCADO POR PADRÃO: com ele, a sessão dura 30 dias
+  // (authToken com duration=2592000 — migração 0005 ajustou o limite da coleção).
+  const [keepLoggedIn, setKeepLoggedIn] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
@@ -21,7 +25,7 @@ export default function Login() {
     setError(null)
     setLoading(true)
 
-    const res = await login(email, password)
+    const res = await login(email, password, { keepLoggedIn })
     setLoading(false)
 
     if (res.success) {
@@ -118,6 +122,20 @@ export default function Login() {
             </div>
           </div>
 
+          <div className="flex items-center space-x-2">
+            <Checkbox
+              id="keep-logged-in"
+              checked={keepLoggedIn}
+              onCheckedChange={(v) => setKeepLoggedIn(v === true)}
+            />
+            <Label
+              htmlFor="keep-logged-in"
+              className="text-xs font-medium text-[#302338] cursor-pointer select-none"
+            >
+              Manter conectado por 30 dias
+            </Label>
+          </div>
+
           <Button
             type="submit"
             disabled={loading}
@@ -161,7 +179,7 @@ export default function Login() {
         </div>
 
         <p className="text-center text-xs text-[#302338]/60">
-          Versão 0.0.1 • Sistema independente MHMIXX CONNECT
+          Versão 0.0.18 • Sistema independente MHMIXX CONNECT
         </p>
       </div>
     </main>
