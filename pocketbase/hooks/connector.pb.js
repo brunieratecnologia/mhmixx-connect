@@ -843,7 +843,7 @@ routerAdd(
 
     const testText = String(
       body.text ||
-        'MHMIXX CONNECT v0.0.5 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
+        'MHMIXX CONNECT v0.0.6 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
     ).slice(0, 1000)
 
     const rec = new Record(e.app.findCollectionByNameOrId('queue_items'))

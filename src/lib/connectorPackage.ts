@@ -108,7 +108,14 @@ function assertPackageFile(name: string, content: string): void {
 function buildIndexJs(url: string): string {
   return toCrlfText(`/**
  * MHMIXX CONNECT — Conector Local Windows para WhatsApp (whatsapp-web.js)
- * v0.0.5
+ * v0.0.6
+ *
+ * v0.0.6: o QR Code sai como IMAGEM no NAVEGADOR — gravamos qrcode.html com o
+ *  PNG embutido em base64 e abrimos com "start qrcode.html" (navegador padrão
+ *  do Windows). O stdout do terminal É o conector.log, por isso os blocos
+ *  ASCII do qrcode-terminal (que estragavam o log) saíram de vez. A cada novo
+ *  evento qr (o WhatsApp renova o QR ~a cada 60s) o qrcode.html é regravado e
+ *  a página se atualiza sozinha (meta refresh).
  *
  * v0.0.5: o chrome.exe é LOCALIZADO de forma explícita no cache do Puppeteer
  *  (findChromeExecutable: percorre %USERPROFILE%.cachepuppeteerchromewin64-*
@@ -121,7 +128,8 @@ function buildIndexJs(url: string): string {
  *  como fallback antes de qualquer download novo do Chrome.
  *
  * Fluxo:
- *  1. Mostra QR Code no terminal para vincular o WhatsApp (sessão persistente LocalAuth).
+ *  1. Abre o QR Code no navegador (janela com imagem) para vincular o WhatsApp
+ *     (sessão persistente LocalAuth).
  *  2. A cada minuto consulta a fila pendente no servidor (com chave de integração).
  *  3. Reserva atomicamente cada mensagem, envia via WhatsApp e registra o resultado
  *     de volta (Enviado/Entregue apenas com ack real da biblioteca).
@@ -139,9 +147,9 @@ const path = require('path')
 const os = require('os')
 const readline = require('readline')
 const { Client, LocalAuth } = require('whatsapp-web.js')
-const qrTerminal = require('qrcode-terminal')
+const qrcode = require('qrcode')
 
-const APP_VERSION = '0.0.5'
+const APP_VERSION = '0.0.6'
 const ROOT = __dirname
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const LOCK_PATH = path.join(os.tmpdir(), 'mhmixx-connector.lock')
@@ -175,6 +183,11 @@ async function loadConfig() {
     serverUrl = (await ask('URL do servidor (ex.: https://mhmixx.goskip.app): ')).replace(/\\/+$/, '')
   }
   const integrationKey = await ask('Chave de integração: ')
+  if (/^[0-9a-f]{64}$/.test(integrationKey)) {
+    console.warn('AVISO: o valor informado parece ser um HASH SHA-256, e não a chave pura.')
+    console.warn('O heartbeat vai falhar com 401. Gere uma nova chave na tela Integrações e')
+    console.warn('baixe o ZIP novamente — o config.json do pacote já vem com a chave pura.')
+  }
   if (!serverUrl || !integrationKey) {
     console.error('URL e chave são obrigatórias. Encerrando.')
     process.exit(1)
@@ -216,11 +229,20 @@ function acquireLock() {
 const cfgHolder = { value: null }
 
 async function api(path, opts = {}) {
+  // v0.0.6: a chave vai SEMPRE no header — se estiver ausente/vazia no
+  // config.json, a chamada falha LOCALMENTE com o motivo exato em vez de
+  // viajar sem o header e virar um 401 genérico no servidor.
+  const key = String((cfgHolder.value && cfgHolder.value.integration_key) || '')
+  if (!key) {
+    const err = new Error('Chave de integração ausente no config.json — a chamada nem foi feita ao servidor.')
+    err.status = 0
+    throw err
+  }
   const res = await fetch(cfgHolder.value.server_url.replace(/\\/+$/, '') + path, {
     method: opts.method || 'GET',
     headers: {
       'Content-Type': 'application/json',
-      'X-Integration-Key': cfgHolder.value.integration_key,
+      'X-Integration-Key': key,
     },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   })
@@ -364,6 +386,49 @@ function ensureChrome() {
 }
 
 // ---------------------------------------------------------------------------
+// QR Code em JANELA do navegador (v0.0.6) — nunca mais ASCII no conector.log
+// ---------------------------------------------------------------------------
+
+const QR_HTML_PATH = path.join(ROOT, 'qrcode.html')
+let qrWindowOpened = false
+
+// Grava qrcode.html com o PNG embutido em base64 e abre no navegador padrão do
+// Windows (uma única vez por execução). Nos eventos qr seguintes o arquivo é
+// apenas regravado: a página se atualiza sozinha (meta refresh) com o QR novo.
+function showQrCode(qr) {
+ qrcode.toDataURL(qr, { width: 480, margin: 2 }, (err, dataUrl) => {
+   if (err || !dataUrl) {
+     console.warn('Nao foi possivel gerar a imagem do QR Code: ' + (err && err.message ? err.message : err))
+     return
+   }
+   const html =
+     '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">' +
+     '<title>MHMIXX CONNECT - QR Code do WhatsApp</title>' +
+     '<meta http-equiv="refresh" content="70">' +
+     '<style>body{font-family:Segoe UI,Arial,sans-serif;background:#FFFDF8;color:#302338;text-align:center;padding:40px}' +
+     'h1{font-size:22px}img{width:360px;height:360px;background:#fff;border:1px solid #ccc;border-radius:12px;padding:12px}</style>' +
+     '</head><body><h1>Vincular o WhatsApp ao MHMIXX CONNECT</h1>' +
+     '<p>Escaneie com o celular: <strong>WhatsApp &gt; Aparelhos conectados &gt; Conectar aparelho</strong></p>' +
+     '<p><img alt="QR Code do WhatsApp" width="360" height="360" src="' + dataUrl + '"></p>' +
+     '<p>O QR Code renova a cada 1 minuto: esta pagina atualiza sozinha com o novo codigo.</p>' +
+     '</body></html>'
+   try {
+     fs.writeFileSync(QR_HTML_PATH, html, 'utf8')
+   } catch (wErr) {
+     console.warn('Nao foi possivel gravar qrcode.html: ' + (wErr && wErr.message ? wErr.message : wErr))
+     return
+   }
+   if (!qrWindowOpened) {
+     qrWindowOpened = true
+     require('child_process').spawnSync('start "" "' + QR_HTML_PATH + '"', { shell: true, stdio: 'ignore' })
+   }
+   console.log('QR Code atualizado em ' + QR_HTML_PATH + ' (aberto no navegador).')
+   console.log('Escaneie com o celular: WhatsApp > Aparelhos conectados > Conectar aparelho.')
+   console.log('O QR renova a cada ~1 minuto; a pagina do navegador se atualiza sozinha.')
+ })
+}
+
+// ---------------------------------------------------------------------------
 // WhatsApp (whatsapp-web.js)
 // ---------------------------------------------------------------------------
 
@@ -393,12 +458,9 @@ function initWhatsApp(chromePath) {
 
   client.on('qr', (qr) => {
     waStatus = 'aguardando_qr'
-    console.log('')
-    console.log('=====================================================')
-    console.log(' ESCANEIE O QR CODE ABAIXO COM O CELULAR DO WHATSAPP')
-    console.log(' (WhatsApp > Aparelhos conectados > Conectar aparelho)')
-    console.log('=====================================================')
-    qrTerminal.generate(qr, { small: true })
+    // v0.0.6: QR como IMAGEM no navegador (qrcode.html). Nunca imprimir o QR
+    // em ASCII: o stdout do terminal É o conector.log e os blocos estragavam o log.
+    showQrCode(qr)
   })
 
   client.on('ready', async () => {
@@ -958,7 +1020,7 @@ function buildAutoStartBat(): string {
 // ---------------------------------------------------------------------------
 
 function buildReadme(url: string): string {
-  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.5)
+  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.6)
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -1001,8 +1063,10 @@ no SQL Server nem no IIS).
    > Se o pacote foi baixado pelo botão **"Baixar conector (.zip)"** na tela
    > Integrações, o arquivo \`config.json\` já vem pronto dentro do ZIP (com a URL
    > e a chave embutidas) e o conector **não pergunta nada** na primeira execução.
-5. Um **QR Code** vai aparecer no terminal. No celular, abra **WhatsApp → Aparelhos
-   conectados → Conectar aparelho** e aponte a câmera para o QR Code.
+5. O **QR Code abre automaticamente no navegador** (página \`qrcode.html\`, criada na
+   pasta do conector, com a imagem do código). No celular, abra **WhatsApp →
+   Aparelhos conectados → Conectar aparelho** e aponte a câmera para o QR Code.
+   O WhatsApp renova o QR a cada ~1 minuto — a página se atualiza sozinha.
 6. Quando aparecer "WhatsApp conectado!", está pronto.
 
 ## Início automático com o Windows
@@ -1115,7 +1179,7 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
 function buildPackageJson(): string {
   return toCrlfText(`{
   "name": "mhmixx-connector",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
   "main": "index.js",
   "scripts": {
@@ -1123,7 +1187,7 @@ function buildPackageJson(): string {
   },
   "dependencies": {
     "whatsapp-web.js": "^1.26.0",
-    "qrcode-terminal": "^0.12.0"
+    "qrcode": "^0.2.7"
   },
   "engines": {
     "node": ">=18"

@@ -1,4 +1,4 @@
-// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.5.
+// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.6.
 // v0.0.3: Instalar.bat baixa o Chrome do Puppeteer (npx puppeteer browsers install
 // chrome) — sem isso o conector falhava com "Could not find Chrome"; o index.js
 // tem rede de segurança (ensureChrome) e diagnóstico claro de chave (401 x ausente).
@@ -16,6 +16,11 @@
 // puppeteer\chrome\win64-* e escolhe o executável mais recente) e passá-lo como
 // executablePath no launch; sem Chrome no cache, o Microsoft Edge instalado é
 // aceito como fallback antes de qualquer download novo.
+// v0.0.6: o QR sai como IMAGEM no navegador (qrcode.html com PNG base64 +
+// "start qrcode.html") — NUNCA mais em ASCII no conector.log (o stdout É o log);
+// qrcode entra como dependência do pacote (qrcode-terminal sai); o cliente HTTP
+// do index.js falha LOCALMENTE quando a chave está ausente/vazia (o 401 real do
+// usuário era "header X-Integration-Key ausente" — processo antigo sem chave).
 // Espelha a validação do pacote, mas usando o runner de testes do projeto:
 //  - NENHUM parêntese em linha de echo nem bloco multilinha if/for (a causa real
 //    de ". foi inesperado neste momento." — parênteses em `for /f ... in ('cmd')`
@@ -194,7 +199,43 @@ describe('pacote do conector — scripts .bat', () => {
     expect(index).toContain('chave de integração REJEITADA pelo servidor (HTTP 401)')
     // A chave em si NUNCA vai para o log (nem trecho dela).
     expect(index).not.toMatch(/console\.(log|warn|error)\([^)]*integration_key/)
-    expect(index).toMatch(/APP_VERSION = '0\.0\.5'/)
+    expect(index).toMatch(/APP_VERSION = '0\.0\.6'/)
+  })
+
+  it('index.js v0.0.6: QR Code abre como IMAGEM no navegador, nunca ASCII no log', () => {
+    const index = files.find((f) => f.name === 'index.js')!.content
+    // Gera PNG em base64 com o pacote qrcode e grava qrcode.html na pasta.
+    expect(index).toContain("require('qrcode')")
+    expect(index).toContain('qrcode.toDataURL(qr')
+    expect(index).toContain("path.join(ROOT, 'qrcode.html')")
+    expect(index).toContain(
+      'Escaneie com o celular: <strong>WhatsApp &gt; Aparelhos conectados &gt; Conectar aparelho</strong>',
+    )
+    // Abre no navegador padrão do Windows via start (só na primeira vez; depois
+    // a página se atualiza sozinha com o meta refresh).
+    expect(index).toContain('spawnSync(\'start "" "\' + QR_HTML_PATH + \'"\'')
+    expect(index).toContain('qrWindowOpened')
+    expect(index).toContain('<meta http-equiv="refresh" content="70">')
+    // O evento qr NÃO imprime mais o ASCII do qrcode-terminal no log.
+    expect(index).not.toContain("require('qrcode-terminal')")
+    expect(index).not.toContain('qrcode.generate')
+    // A instrucao em texto tambem aparece no terminal (sem blocos ASCII).
+    expect(index).toContain(
+      'Escaneie com o celular: WhatsApp > Aparelhos conectados > Conectar aparelho.',
+    )
+  })
+
+  it('index.js v0.0.6: cliente HTTP nunca viaja sem a chave (o 401 real era header ausente)', () => {
+    const index = files.find((f) => f.name === 'index.js')!.content
+    // Header sempre presente com o valor do config.json.
+    expect(index).toContain("'X-Integration-Key': key")
+    // Chave ausente/vazia falha LOCALMENTE, antes do fetch — não vira 401 no
+    // servidor com "header ausente" (o sintoma real das últimas tentativas).
+    expect(index).toContain('Chave de integração ausente no config.json')
+    const idxGuard = index.indexOf('Chave de integração ausente no config.json')
+    const idxFetch = index.indexOf('await fetch(')
+    expect(idxGuard).toBeGreaterThan(-1)
+    expect(idxGuard).toBeLessThan(idxFetch)
   })
 
   it('index.js v0.0.5: localiza o chrome.exe explicitamente e o passa no executablePath do launch', () => {
@@ -255,11 +296,14 @@ describe('pacote do conector — scripts .bat', () => {
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')!.content
     const v = index.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
-    expect(v).toBe('0.0.5')
+    expect(v).toBe('0.0.6')
     expect(pkg.version).toBe(v)
     expect(readme).toContain('v' + v)
     // Cabeçalho impresso no log usa a constante (sem versão crava à mão).
     expect(index).toContain("'MHMIXX CONNECT — Conector Local WhatsApp v' + APP_VERSION")
+    // package.json do conector: qrcode entra, qrcode-terminal sai.
+    expect(pkg.dependencies['qrcode']).toBeTruthy()
+    expect(pkg.dependencies['qrcode-terminal']).toBeUndefined()
   })
 
   it('Configurar-Inicio-Automatico.bat: cria atalho na pasta Inicializar', () => {

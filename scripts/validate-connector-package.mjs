@@ -70,7 +70,7 @@ const fail = (msg) => {
 
 // --- Gera o pacote -------------------------------------------------------------
 const SERVER_URL = 'https://mhmixx.goskip.app/'
-const KEY = 'chave-de-teste-0123456789abcdef0123456789abcdef'
+const KEY = 'chave-de-teste-0123456789abcdef'
 const files = buildConnectorFiles(SERVER_URL, KEY)
 console.log('Pacote gerado: ' + files.map((f) => f.name).join(', '))
 if (files.length !== 7) fail('esperava 7 arquivos, veio ' + files.length)
@@ -243,12 +243,70 @@ for (const f of files) {
     const v = c.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
     const pkg = files.find((f) => f.name === 'package.json')
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')
-    if (v !== '0.0.5') fail(`index.js: APP_VERSION deveria ser 0.0.5, veio ${v}`)
+    if (v !== '0.0.6') fail(`index.js: APP_VERSION deveria ser 0.0.6, veio ${v}`)
     else if (!pkg || JSON.parse(pkg.content).version !== v)
       fail('index.js: package.json com versão divergente')
     else if (!readme || !readme.content.includes('v' + v))
       fail('index.js: LEIA-ME com versão divergente')
-    else ok('index.js: versão 0.0.5 coerente com package.json e LEIA-ME')
+    else ok('index.js: versão 0.0.6 coerente com package.json e LEIA-ME')
+  }
+}
+
+// v0.0.6 — QR Code como IMAGEM no navegador (qrcode.html com PNG base64, aberto
+// com "start qrcode.html"), NUNCA em ASCII no conector.log (o stdout É o log);
+// dependência "qrcode" no package.json do conector (qrcode-terminal removido);
+// cliente HTTP falha LOCALMENTE se a chave estiver ausente (o 401 real era
+// "header X-Integration-Key ausente" — processo antigo sem chave).
+{
+  const idx = files.find((f) => f.name === 'index.js')
+  const pkg = files.find((f) => f.name === 'package.json')
+  if (!idx) {
+    fail('index.js: ausente no pacote')
+  } else {
+    const c = idx.content
+    const qrNeedles = [
+      "require('qrcode')",
+      'qrcode.toDataURL(qr',
+      "path.join(ROOT, 'qrcode.html')",
+      'spawnSync(\'start "" "\' + QR_HTML_PATH + \'"\'',
+      '<meta http-equiv="refresh" content="70">',
+      'Escaneie com o celular: <strong>WhatsApp &gt; Aparelhos conectados &gt; Conectar aparelho</strong>',
+      'Escaneie com o celular: WhatsApp > Aparelhos conectados > Conectar aparelho.',
+    ]
+    for (const needle of qrNeedles) {
+      if (!c.includes(needle)) fail(`index.js: QR em janela do navegador sem ${needle}`)
+    }
+    if (c.includes("require('qrcode-terminal')") || c.includes('qrcode.generate'))
+      fail('index.js: QR em ASCII ainda presente (qrcode-terminal/qrcode.generate)')
+    else ok('index.js: QR sai como imagem no navegador (nunca ASCII no conector.log)')
+    if (qrNeedles.every((n) => c.includes(n)))
+      ok('index.js: qrcode.html gravado e aberto via start (navegador padrão)')
+    // O evento qr não imprime mais os blocos ASCII no stdout.
+    const idxQrEvent = c.indexOf("client.on('qr'")
+    if (idxQrEvent === -1) fail("index.js: evento 'qr' ausente")
+    else {
+      const seg = c.slice(idxQrEvent, idxQrEvent + 400)
+      if (/qrcode\.generate|qrcodeTerminal/.test(seg))
+        fail("index.js: handler do evento 'qr' ainda imprime ASCII")
+      else ok("index.js: evento 'qr' grava qrcode.html e abre no navegador")
+    }
+    // Cliente HTTP: chave ausente falha localmente ANTES do fetch.
+    const idxGuard = c.indexOf('Chave de integração ausente no config.json')
+    const idxFetch = c.indexOf('await fetch(')
+    if (idxGuard === -1) fail('index.js: guarda de chave ausente no cliente HTTP')
+    else if (idxGuard > idxFetch) fail('index.js: guarda de chave DEVE vir antes do fetch')
+    else if (!c.includes("'X-Integration-Key': key"))
+      fail('index.js: header X-Integration-Key não é enviado da variável guardada')
+    else ok('index.js: chamadas nunca viajam sem o header X-Integration-Key')
+    // package.json do conector: qrcode entra, qrcode-terminal sai.
+    if (!pkg) fail('package.json: ausente no pacote')
+    else {
+      const deps = JSON.parse(pkg.content).dependencies || {}
+      if (!deps['qrcode']) fail('package.json: dependência "qrcode" ausente')
+      else if (deps['qrcode-terminal'])
+        fail('package.json: "qrcode-terminal" deveria sair das dependências')
+      else ok('package.json: dependência "qrcode" presente (sem qrcode-terminal)')
+    }
   }
 }
 
