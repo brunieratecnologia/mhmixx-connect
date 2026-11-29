@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import pb from '@/lib/pocketbase/client'
 import { logAudit } from '@/lib/audit'
 import { useConnectorStatus } from '@/hooks/useConnectorStatus'
-import { buildConnectorFiles } from '@/lib/connectorPackage'
+import { buildConnectorFiles, isStoredHash } from '@/lib/connectorPackage'
 import { createZip, downloadZip } from '@/lib/zip'
 import { formatPhoneDisplay } from '@/lib/phone'
 import { Button } from '@/components/ui/button'
@@ -143,7 +143,7 @@ export default function Integracoes() {
   const [testBusy, setTestBusy] = useState(false)
   const [testContact, setTestContact] = useState('')
   const [testText, setTestText] = useState(
-    'MHMIXX CONNECT v0.0.2 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
+    'MHMIXX CONNECT v0.0.4 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
   )
   const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [contacts, setContacts] = useState<Array<{ id: string; name: string; phone: string }>>([])
@@ -213,6 +213,19 @@ export default function Integracoes() {
           text:
             'A chave ativa não pode ser embutida no pacote (o backend guarda apenas o hash, ' +
             'a chave pura nunca é exibida de novo). Gere uma nova chave e baixe o pacote em seguida.',
+        })
+        return
+      }
+      // Blindagem final: se o valor da sessão for, por qualquer motivo, o MESMO
+      // hash guardado no banco (ex.: estado dessincronizado após reload), o
+      // config.json NÃO sai — embutir o hash faz o heartbeat falhar com 401.
+      if (packageKey && (packageKey === data?.integration_key || isStoredHash(packageKey))) {
+        setDownloadBusy(false)
+        setDownloadMsg({
+          ok: false,
+          text:
+            'Bloqueio de segurança: o valor em memória corresponde ao hash do banco, não à chave ' +
+            'pura. Gere uma nova chave na tela Integrações e baixe o pacote em seguida.',
         })
         return
       }

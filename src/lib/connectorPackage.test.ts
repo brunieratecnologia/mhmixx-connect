@@ -18,7 +18,7 @@
 //  - CRLF puro, ASCII, sem BOM, chcp 65001, where node, nodejs.org/pt-br.
 import { describe, it, expect } from 'vitest'
 // Vitest já está no projeto (usado pelos testes de QA do template).
-import { buildConnectorFiles } from './connectorPackage'
+import { buildConnectorFiles, isStoredHash } from './connectorPackage'
 
 const BAT_LOG = {
   'Instalar.bat': 'instalacao.log',
@@ -190,6 +190,38 @@ describe('pacote do conector — scripts .bat', () => {
     expect(index).toMatch(/APP_VERSION = '0\.0\.4'/)
   })
 
+  it('index.js: ensureChrome limpa cache corrompido ANTES de baixar e chama o CLI sem perder o argumento', () => {
+    const index = files.find((f) => f.name === 'index.js')!.content
+    // A rotina de limpeza existe e roda antes do download (ordem garantida).
+    const idxCleanup = index.indexOf('removeCorruptedChromeCache()')
+    const idxDownload = index.indexOf("'npx puppeteer browsers install chrome'")
+    expect(idxCleanup).toBeGreaterThan(-1)
+    expect(idxDownload).toBeGreaterThan(idxCleanup)
+    // Detecta pastas win64-* sem chrome.exe e remove recursivamente (fs.rmSync).
+    expect(index).toContain("path.join(os.homedir(), '.cache', 'puppeteer', 'chrome')")
+    expect(index).toContain('/^win64-/')
+    expect(index).toContain("path.join(dir, 'chrome-win64', 'chrome.exe')")
+    expect(index).toContain('fs.rmSync(dir, { recursive: true, force: true })')
+    // O download NÃO pode usar array de args + shell:true (DEP0190: o argumento
+    // "chrome" se perdia e o CLI do puppeteer imprimia só a ajuda).
+    expect(index).not.toMatch(/spawnSync\(\s*'npx',\s*\[/)
+    expect(index).not.toContain('DEP0190')
+    // Comando em string única: o argumento chega intacto.
+    expect(index).toContain("'npx puppeteer browsers install chrome'")
+  })
+
+  it('index.js: a versão do cabeçalho do log é a mesma do package.json e do LEIA-ME', () => {
+    const index = files.find((f) => f.name === 'index.js')!.content
+    const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
+    const readme = files.find((f) => f.name === 'LEIA-ME.txt')!.content
+    const v = index.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
+    expect(v).toBe('0.0.4')
+    expect(pkg.version).toBe(v)
+    expect(readme).toContain('v' + v)
+    // Cabeçalho impresso no log usa a constante (sem versão crava à mão).
+    expect(index).toContain("'MHMIXX CONNECT — Conector Local WhatsApp v' + APP_VERSION")
+  })
+
   it('Configurar-Inicio-Automatico.bat: cria atalho na pasta Inicializar', () => {
     const lines = batLines(
       'Configurar-Inicio-Automatico.bat',
@@ -197,5 +229,42 @@ describe('pacote do conector — scripts .bat', () => {
     )
     expect(lines.some((l) => l.includes('Programs\\Startup\\MHMIXX Conector.lnk'))).toBe(true)
     expect(lines.some((l) => l.includes('CreateShortcut'))).toBe(true)
+  })
+})
+
+describe('blindagem da chave de integração — config.json nunca sai com o hash do banco', () => {
+  it('isStoredHash reconhece hash SHA-256 (64 hex minúsculos) e rejeita chave pura', () => {
+    expect(isStoredHash('a'.repeat(64))).toBe(true)
+    expect(isStoredHash('0123456789abcdef'.repeat(4))).toBe(true)
+    // O hash guardado é sempre minúsculo — maiúsculas só existem em chave pura.
+    expect(isStoredHash('A'.repeat(64))).toBe(false)
+    expect(isStoredHash('chave-de-teste-0123456789abcdef')).toBe(false)
+    expect(isStoredHash('')).toBe(false)
+    // 63 ou 65 hex não é hash SHA-256.
+    expect(isStoredHash('a'.repeat(63))).toBe(false)
+    expect(isStoredHash('a'.repeat(65))).toBe(false)
+  })
+
+  it('buildConnectorFiles RECUSA embutir um valor que é o hash do banco (401 garantido)', () => {
+    const hash = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'
+    expect(() => buildConnectorFiles('https://mhmixx.goskip.app', hash)).toThrow(
+      /hash SHA-256.*chave pura/i,
+    )
+    // Chave pura de 64 caracteres alfanuméricos passa normalmente.
+    expect(() =>
+      buildConnectorFiles(
+        'https://mhmixx.goskip.app',
+        'Kx7pQ2mRz9vLb3nTjW5yHdF8sAc1eGu4Io6PqXzNb0Vm2CrEwSaDfGhJkLuYtBvX',
+      ),
+    ).not.toThrow()
+    // isStoredHash NÃO marca uma chave pura alfanumérica de 64 como hash.
+    expect(isStoredHash('Kx7pQ2mRz9vLb3nTjW5yHdF8sAc1eGu4Io6PqXzNb0Vm2CrEwSaDfGhJkLuYtBvX')).toBe(
+      false,
+    )
+  })
+
+  it('pacote sem chave NÃO sai com config.json (nunca sobra valor do banco para embutir)', () => {
+    const files = buildConnectorFiles('https://mhmixx.goskip.app')
+    expect(files.find((f) => f.name === 'config.json')).toBeUndefined()
   })
 })

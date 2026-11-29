@@ -173,6 +173,50 @@ for (const f of files) {
   }
 }
 
+// v0.0.4 — ensureChrome do index.js: limpa cache win64-* corrompido antes do
+// download e chama o CLI do puppeteer com comando em STRING ÚNICA (array de
+// args + shell:true disparava DEP0190 e o argumento "chrome" se perdia — o CLI
+// imprimia só a ajuda, sem baixar nada).
+{
+  const idx = files.find((f) => f.name === 'index.js')
+  if (!idx) {
+    fail('index.js: ausente no pacote')
+  } else {
+    const c = idx.content
+    const idxCleanup = c.indexOf('removeCorruptedChromeCache()')
+    const idxSpawn = c.indexOf("'npx puppeteer browsers install chrome'")
+    if (idxCleanup === -1 || idxSpawn === -1) {
+      fail('index.js: rotina ensureChrome incompleta (limpeza ou download ausente)')
+    } else {
+      if (idxSpawn < idxCleanup)
+        fail('index.js: limpeza de cache precisa rodar ANTES do download do Chrome')
+      else ok('index.js: limpeza de cache corrompido antes do download (ensureChrome)')
+      for (const needle of [
+        "path.join(os.homedir(), '.cache', 'puppeteer', 'chrome')",
+        '/^win64-/',
+        "path.join(dir, 'chrome-win64', 'chrome.exe')",
+        'fs.rmSync(dir, { recursive: true, force: true })',
+      ]) {
+        if (!c.includes(needle)) fail(`index.js: limpeza de cache sem ${needle}`)
+      }
+      // Array de args + shell:true é DEP0190 e perde o argumento no Windows.
+      if (/spawnSync\(\s*'npx',\s*\[/.test(c))
+        fail('index.js: spawnSync com array de args + shell:true (DEP0190, argumento perdido)')
+      else ok('index.js: Chrome baixado com comando em string única (args intactos)')
+    }
+    // Coerência de versão: cabeçalho do log = package.json = LEIA-ME.
+    const v = c.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
+    const pkg = files.find((f) => f.name === 'package.json')
+    const readme = files.find((f) => f.name === 'LEIA-ME.txt')
+    if (v !== '0.0.4') fail(`index.js: APP_VERSION deveria ser 0.0.4, veio ${v}`)
+    else if (!pkg || JSON.parse(pkg.content).version !== v)
+      fail('index.js: package.json com versão divergente')
+    else if (!readme || !readme.content.includes('v' + v))
+      fail('index.js: LEIA-ME com versão divergente')
+    else ok('index.js: versão 0.0.4 coerente com package.json e LEIA-ME')
+  }
+}
+
 // Regras dos .bat: fluxo goto (sem blocos), checagem do Node, log com data/hora,
 // e término SEMPRE com pause — a janela nunca fecha sem mostrar o motivo.
 for (const name of BAT_NAMES) {

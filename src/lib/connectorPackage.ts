@@ -26,6 +26,21 @@ export interface ConnectorFile {
   content: string
 }
 
+/**
+ * Reconhece um hash SHA-256 (64 dígitos hexadecimais minúsculos) — o ÚNICO
+ * formato que o backend guarda no campo integration_key do banco. A chave PURA
+ * gerada pelo endpoint /key é $security.randomString(64): alfanumérica maiúscula
+ * e minúscula — a probabilidade de uma chave pura de 64 caracteres cair inteira
+ * em [0-9a-f] é desprezível (26^-64 de ordem de grandeza), então um valor assim
+ * só pode ser o hash do banco. Embutir o hash no config.json faz o heartbeat
+ * falhar com 401 — por isso o download RECUSA esse formato (defesa em
+ * profundidade: nem um estado dessincronizado da tela consegue gerar o pacote
+ * com o hash).
+ */
+export function isStoredHash(value: string): boolean {
+  return /^[0-9a-f]{64}$/.test(value)
+}
+
 /** Junta as linhas com CRLF explícito e garante CRLF no final do arquivo. */
 function toCrlf(lines: string[]): string {
   return lines.join('\r\n') + '\r\n'
@@ -116,7 +131,7 @@ const readline = require('readline')
 const { Client, LocalAuth } = require('whatsapp-web.js')
 const qrTerminal = require('qrcode-terminal')
 
-const APP_VERSION = '0.0.3'
+const APP_VERSION = '0.0.4'
 const ROOT = __dirname
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const LOCK_PATH = path.join(os.tmpdir(), 'mhmixx-connector.lock')
@@ -214,15 +229,42 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)) }
 // Windows, o Instalar.bat já baixa com "npx puppeteer browsers install chrome";
 // esta rotina é a rede de segurança: baixa no primeiro uso se o navegador
 // faltar (evita o erro "Could not find Chrome" na inicialização).
+//
+// Cache corrompido (bug v0.0.4): pasta win64-* dentro de
+// %USERPROFILE%.cachepuppeteerchrome SEM o chrome.exe dentro faz o download
+// falhar sempre com "The browser folder ... exists but the executable ... is
+// missing". A pasta é detectada e removida ANTES de chamar o download.
+function removeCorruptedChromeCache() {
+  const base = path.join(os.homedir(), '.cache', 'puppeteer', 'chrome')
+  let entries = []
+  try {
+    entries = fs.readdirSync(base, { withFileTypes: true })
+  } catch { return } // sem cache ainda — nada a limpar
+  for (const e of entries) {
+    if (!e.isDirectory() || !/^win64-/.test(e.name)) continue
+    const dir = path.join(base, e.name)
+    if (fs.existsSync(path.join(dir, 'chrome-win64', 'chrome.exe'))) continue
+    console.warn('Cache corrompido do Chrome detectado e removido: ' + dir)
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch (rmErr) {
+      console.warn('Nao foi possivel remover ' + dir + ': ' + (rmErr && rmErr.message ? rmErr.message : rmErr))
+    }
+  }
+}
+
 function ensureChrome() {
   try {
     const p = require('puppeteer')
     if (fs.existsSync(p.executablePath())) return true
   } catch { /* puppeteer não resolvido daqui — tenta via npx */ }
+  removeCorruptedChromeCache()
   console.log('Chrome do Puppeteer nao encontrado. Baixando (pode levar alguns minutos)...')
   try {
+    // Comando em STRING ÚNICA com shell:true — passar array de args junto com
+    // shell:true é obsoleto e no Windows o argumento "chrome" se perdia na
+    // interpolação (o CLI do puppeteer imprimia só a ajuda, sem baixar nada).
+    // Na string única o argumento chega intacto.
     const r = require('child_process').spawnSync(
-      'npx', ['puppeteer', 'browsers', 'install', 'chrome'],
+      'npx puppeteer browsers install chrome',
       { stdio: 'inherit', shell: true },
     )
     if (r.status === 0) {
@@ -941,6 +983,14 @@ sessão do WhatsApp deve ser única por número remetente.
  */
 export function buildConnectorFiles(serverUrl: string, integrationKey?: string): ConnectorFile[] {
   const url = serverUrl.replace(/\/+$/, '')
+
+  // Defesa em profundidade: NUNCA montar o config.json com o hash do banco.
+  if (integrationKey && isStoredHash(integrationKey)) {
+    throw new Error(
+      'O valor recebido para embutir no config.json é um hash SHA-256 (64 hex), não a chave pura. ' +
+        'Gere uma nova chave na tela Integrações e baixe o pacote em seguida.',
+    )
+  }
 
   const files: ConnectorFile[] = [{ name: 'index.js', content: buildIndexJs(url) }]
 
