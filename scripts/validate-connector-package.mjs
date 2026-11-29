@@ -5,12 +5,15 @@
 // byte a byte (conferindo CRC32) e valida cada arquivo extraído:
 //   - nenhum LF que não venha precedido de CR (CRLF puro);
 //   - .bat 100% ASCII visível, sem BOM, com comandos íntegros;
-//   - .bat SEM NENHUM parêntese em NENHUMA linha (nada de blocos if (...) ou
-//     for (...) multilinha, nem parênteses em texto de echo) — fluxo é goto/rotulos;
+//   - .bat SEM parêntese em TEXTO de echo e SEM bloco multilinha if/for — a causa
+//     real de ". foi inesperado neste momento." — com fluxo 100% goto/rotulos
+//     (parênteses em `for /f ... in ('cmd')` e no PowerShell (New-Object) são
+//     sintaxe OBRIGATÓRIA e ficam — mesma regra da guarda assertPackageFile);
 //   - cada .bat termina com pause e exit /b (nunca fecha sem mostrar o motivo);
 //   - cada .bat grava log com data/hora (rotina :log + LOGFILE);
 //   - config.json continua parseável como JSON.
 // Execução: node scripts/validate-connector-package.mjs
+// (os testes unitários equivalentes ficam em src/lib/connectorPackage.test.ts)
 import { readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -99,14 +102,21 @@ function validateContent(name, content) {
     if (!lines.some((l) => l === 'chcp 65001 >nul')) fail(`${name}: falta "chcp 65001 >nul"`)
     if (!lines.some((l) => l.startsWith('setlocal'))) fail(`${name}: falta "setlocal"`)
 
-    // NENHUM parêntese em NENHUMA linha: é a causa direta do
-    // ". foi inesperado neste momento." — blocos if/for e ")" em echo.
+    // Mesma regra da guarda assertPackageFile (src/lib/connectorPackage.ts):
+    // parêntese em TEXTO de echo e bloco multilinha são a causa direta do
+    // ". foi inesperado neste momento." — já `for /f ... in ('cmd')` e o
+    // PowerShell (New-Object) são sintaxe OBRIGATÓRIA e ficam. Sem essa
+    // relativização o validador reprovava o próprio pacote válido.
     const parenLines = lines
       .map((l, i) => [i + 1, l])
-      .filter(([, l]) => l.includes('(') || l.includes(')'))
+      .filter(([, l]) => {
+        const t = l.trim()
+        if (/^@?echo\b/i.test(t)) return /[()]/.test(t) // ")" em texto de echo
+        return /\(\s*$/.test(t) || /^\s*\)/.test(t) // abre/fecha bloco multilinha
+      })
     if (parenLines.length)
       fail(
-        `${name}: parênteses em ${parenLines.length} linha(s), proibidos (usar goto): ${JSON.stringify(parenLines.slice(0, 3))}`,
+        `${name}: parêntese em echo ou bloco multilinha em ${parenLines.length} linha(s), proibidos (usar goto): ${JSON.stringify(parenLines.slice(0, 3))}`,
       )
 
     // Nunca encerra sem mostrar o motivo: toda saída passa por pause + exit /b.
