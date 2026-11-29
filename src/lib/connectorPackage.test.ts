@@ -1,7 +1,14 @@
-// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.3.
+// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.4.
 // v0.0.3: Instalar.bat baixa o Chrome do Puppeteer (npx puppeteer browsers install
 // chrome) — sem isso o conector falhava com "Could not find Chrome"; o index.js
 // tem rede de segurança (ensureChrome) e diagnóstico claro de chave (401 x ausente).
+// v0.0.4: o npm install NUNCA baixa o Chrome (PUPPETEER_SKIP_DOWNLOAD=1 e
+// PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=1 definidos antes do npm install) — o
+// postinstall do puppeteer abortava o npm install inteiro quando o cache do
+// Chrome existia sem o chrome.exe ("All providers failed for chrome ... The
+// browser folder ... exists but the executable ... is missing"). A etapa
+// :install_chrome passa a detectar e remover o cache corrompido antes de
+// baixar (rmdir /s /q), com fluxo 100% goto/rótulos (sem blocos).
 // Espelha a validação do pacote, mas usando o runner de testes do projeto:
 //  - NENHUM parêntese em linha de echo nem bloco multilinha if/for (a causa real
 //    de ". foi inesperado neste momento." — parênteses em `for /f ... in ('cmd')`
@@ -118,6 +125,56 @@ describe('pacote do conector — scripts .bat', () => {
     expect(lines.some((l) => l.includes('Chrome'))).toBe(true)
   })
 
+  it('Instalar.bat: npm install roda com skip de download do Chrome definido ANTES', () => {
+    const lines = batLines('Instalar.bat', files.find((f) => f.name === 'Instalar.bat')!.content)
+    const idxSkip = lines.indexOf('set "PUPPETEER_SKIP_DOWNLOAD=1"')
+    const idxSkipChromium = lines.indexOf('set "PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=1"')
+    const idxNpm = lines.findIndex((l) => l.includes('call npm install'))
+    expect(idxSkip).toBeGreaterThan(-1)
+    expect(idxSkipChromium).toBeGreaterThan(-1)
+    expect(idxNpm).toBeGreaterThan(-1)
+    // Os dois skips têm de vir antes do npm install — sem isso o postinstall
+    // do puppeteer tenta baixar o Chrome e aborta o npm install (bug real).
+    expect(idxSkip).toBeLessThan(idxNpm)
+    expect(idxSkipChromium).toBeLessThan(idxNpm)
+  })
+
+  it('Instalar.bat: etapa do Chrome detecta e remove cache corrompido antes de baixar', () => {
+    const lines = batLines('Instalar.bat', files.find((f) => f.name === 'Instalar.bat')!.content)
+    const idxChrome = lines.indexOf(':install_chrome')
+    const idxDownload = lines.indexOf(
+      'call npx puppeteer browsers install chrome >> "%LOGFILE%" 2>&1',
+    )
+    expect(idxChrome).toBeGreaterThan(-1)
+    expect(idxDownload).toBeGreaterThan(idxChrome)
+    // Caminho base do cache do Chrome do Puppeteer.
+    expect(lines.some((l) => l.includes('%USERPROFILE%\\.cache\\puppeteer\\chrome'))).toBe(true)
+    // Detecta a pasta da versão (dir + findstr) e checa o chrome.exe dentro dela.
+    expect(
+      lines.some(
+        (l) => l.startsWith('for /f') && l.includes('dir /b /ad') && l.includes('findstr /r'),
+      ),
+    ).toBe(true)
+    expect(lines).toContain(
+      'if exist "%CHROME_CACHE_DIR%\\chrome-win64\\chrome.exe" goto chrome_cache_ok',
+    )
+    // Pasta sem o executável é removida antes do download (rmdir /s /q).
+    expect(lines).toContain('rmdir /s /q "%CHROME_CACHE_DIR%"')
+    // A limpeza acontece entre o rótulo e o download — nunca depois.
+    const idxRmdir = lines.indexOf('rmdir /s /q "%CHROME_CACHE_DIR%"')
+    expect(idxRmdir).toBeGreaterThan(idxChrome)
+    expect(idxRmdir).toBeLessThan(idxDownload)
+    // Fluxo por rótulos: sem nenhum bloco entre parênteses na rotina.
+    for (const l of lines.slice(idxChrome, idxDownload)) {
+      const t = l.trim()
+      if (t !== '') {
+        expect(/\(\s*$/.test(t)).toBe(false)
+        expect(/^\s*\)/.test(t)).toBe(false)
+      }
+    }
+    expect(lines).toContain(':chrome_cache_ok')
+  })
+
   it('index.js: rede de seguranca do Chrome + diagnostico de chave sem expor o valor', () => {
     const index = files.find((f) => f.name === 'index.js')!.content
     // Chrome garantido antes do WhatsApp iniciar e com retry no initialize.
@@ -130,7 +187,7 @@ describe('pacote do conector — scripts .bat', () => {
     expect(index).toContain('chave de integração REJEITADA pelo servidor (HTTP 401)')
     // A chave em si NUNCA vai para o log (nem trecho dela).
     expect(index).not.toMatch(/console\.(log|warn|error)\([^)]*integration_key/)
-    expect(index).toMatch(/APP_VERSION = '0\.0\.3'/)
+    expect(index).toMatch(/APP_VERSION = '0\.0\.4'/)
   })
 
   it('Configurar-Inicio-Automatico.bat: cria atalho na pasta Inicializar', () => {

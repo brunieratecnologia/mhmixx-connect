@@ -204,6 +204,63 @@ for (const name of BAT_NAMES) {
   )
     fail(`${name}: falta criação do atalho de início automático`)
 }
+
+// v0.0.4 — o npm install NUNCA baixa o Chrome (o postinstall do puppeteer
+// abortava o npm install inteiro quando o cache do Chrome existia sem o
+// chrome.exe: "All providers failed for chrome ... executable ... is missing").
+{
+  const inst = files.find((f) => f.name === 'Instalar.bat')
+  if (!inst) {
+    fail('Instalar.bat: ausente no pacote')
+  } else {
+    const lines = inst.content.split('\r\n')
+    const idxNpm = lines.findIndex((l) => l.includes('call npm install'))
+    for (const skip of [
+      'set "PUPPETEER_SKIP_DOWNLOAD=1"',
+      'set "PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=1"',
+    ]) {
+      const i = lines.indexOf(skip)
+      if (i === -1) fail(`Instalar.bat: falta "${skip}"`)
+      else if (i > idxNpm)
+        fail(`Instalar.bat: "${skip}" precisa vir ANTES do npm install (postinstall)`)
+      else ok(`Instalar.bat: ${skip} antes do npm install`)
+    }
+    // Rotina de limpeza de cache corrompido: entre o rótulo :install_chrome e o
+    // download do Chrome, detectar pasta sem chrome.exe e removê-la.
+    const idxLabel = lines.indexOf(':install_chrome')
+    const idxDl = lines.indexOf('call npx puppeteer browsers install chrome >> "%LOGFILE%" 2>&1')
+    if (idxLabel === -1 || idxDl === -1) {
+      fail('Instalar.bat: etapa :install_chrome do Chrome incompleta')
+    } else {
+      const seg = lines.slice(idxLabel, idxDl)
+      const checks = [
+        ['%USERPROFILE%\\.cache\\puppeteer\\chrome', 'caminho base do cache do Chrome'],
+        ['dir /b /ad', 'detecção da pasta da versão no cache'],
+        ['findstr /r', 'filtro das pastas win64-*'],
+        [
+          'if exist "%CHROME_CACHE_DIR%\\chrome-win64\\chrome.exe" goto chrome_cache_ok',
+          'checagem do chrome.exe',
+        ],
+        ['rmdir /s /q "%CHROME_CACHE_DIR%"', 'remoção do cache corrompido'],
+        [':chrome_cache_ok', 'rótulo de continuação após a limpeza'],
+      ]
+      for (const [needle, what] of checks) {
+        if (!seg.some((l) => l.includes(needle)) && !seg.includes(needle))
+          fail(`Instalar.bat: limpeza de cache corrompido sem ${what}`)
+      }
+      const idxRmdir = lines.indexOf('rmdir /s /q "%CHROME_CACHE_DIR%"')
+      if (idxRmdir < idxLabel || idxRmdir > idxDl)
+        fail('Instalar.bat: rmdir do cache fora da etapa :install_chrome')
+      else ok('Instalar.bat: limpeza de cache corrompido antes do download do Chrome')
+      // Nenhum bloco entre parênteses na rotina (fluxo goto/rótulos).
+      for (const l of seg) {
+        const t = l.trim()
+        if (t !== '' && (/\(\s*$/.test(t) || /^\s*\)/.test(t)))
+          fail(`Instalar.bat: bloco entre parênteses na etapa do Chrome: "${t}"`)
+      }
+    }
+  }
+}
 {
   const inst = files.find((f) => f.name === 'Instalar.bat')
   if (inst && inst.content.includes('echo [ERRO] Node.js nao encontrado neste computador.'))

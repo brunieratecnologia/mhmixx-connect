@@ -1,4 +1,4 @@
-// MHMIXX CONNECT v0.0.3 — Conector Local Windows (whatsapp-web.js)
+// MHMIXX CONNECT v0.0.4 — Conector Local Windows (whatsapp-web.js)
 // Conteúdo dos arquivos do pacote ZIP que o administrador baixa na tela Integrações.
 // Tudo em português. O conector roda no Windows 10, não abre portas no roteador e
 // não interfere no SIC/SQL Server/IIS: apenas faz HTTPS de saída para o servidor.
@@ -93,7 +93,7 @@ function assertPackageFile(name: string, content: string): void {
 function buildIndexJs(url: string): string {
   return toCrlfText(`/**
  * MHMIXX CONNECT — Conector Local Windows para WhatsApp (whatsapp-web.js)
- * v0.0.2
+ * v0.0.4
  *
  * Fluxo:
  *  1. Mostra QR Code no terminal para vincular o WhatsApp (sessão persistente LocalAuth).
@@ -564,15 +564,43 @@ function buildInstallBat(): string {
   L.push('call :log "Instalando dependencias via npm install..."')
   L.push('echo Instalando dependencias. Pode levar alguns minutos na primeira vez...')
   L.push('echo.')
+  // O postinstall do puppeteer baixa o Chrome por conta propria e ABORTA o npm
+  // install inteiro se o cache estiver corrompido — erro real:
+  // "All providers failed for chrome ...: The browser folder (...) exists but
+  // the executable (...chrome.exe) is missing". Com os skips abaixo, o npm
+  // install NUNCA tenta baixar navegador: o Chrome e garantido apenas pela
+  // etapa :install_chrome (npx puppeteer browsers install chrome), que tambem
+  // limpa cache corrompido antes de baixar.
+  L.push('set "PUPPETEER_SKIP_DOWNLOAD=1"')
+  L.push('set "PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=1"')
+  L.push('call :log "Postinstall do puppeteer desativado: o Chrome e baixado numa etapa propria."')
   L.push('call npm install --no-audit --no-fund >> "%LOGFILE%" 2>&1')
   L.push('if errorlevel 1 goto npm_fail')
   L.push('goto install_chrome')
   L.push('')
   L.push(':install_chrome')
   L.push('call :log "Verificando o navegador Chrome usado pelo WhatsApp Web - puppeteer..."')
-  L.push('echo Baixando o navegador Chrome necessario ao conector.')
+  L.push('echo Verificando o navegador Chrome necessario ao conector.')
   L.push('echo Pode levar alguns minutos. Nao feche esta janela.')
   L.push('echo.')
+  // Cache corrompido: pasta do Chrome existe sem o chrome.exe dentro. Nesse
+  // estado o download falha com "The browser folder ... exists but the
+  // executable ... is missing". Removemos a pasta antes de baixar de novo.
+  L.push('set "CHROME_CACHE_BASE=%USERPROFILE%\\.cache\\puppeteer\\chrome"')
+  L.push('set "CHROME_CACHE_DIR="')
+  L.push(
+    'for /f "delims=" %%D in (\'dir /b /ad "%CHROME_CACHE_BASE%" 2^>nul ^| findstr /r "^win64-.*"\') do set "CHROME_CACHE_DIR=%CHROME_CACHE_BASE%\\%%D"',
+  )
+  L.push('if not defined CHROME_CACHE_DIR goto chrome_cache_ok')
+  L.push('if exist "%CHROME_CACHE_DIR%\\chrome-win64\\chrome.exe" goto chrome_cache_ok')
+  L.push(
+    'call :log "AVISO: cache do Chrome corrompido detectado em %CHROME_CACHE_DIR%. Removendo para baixar de novo."',
+  )
+  L.push('rmdir /s /q "%CHROME_CACHE_DIR%"')
+  L.push('call :log "Cache corrompido removido."')
+  L.push('')
+  L.push(':chrome_cache_ok')
+  L.push('call :log "Baixando o Chrome via npx puppeteer browsers install chrome..."')
   L.push('call npx puppeteer browsers install chrome >> "%LOGFILE%" 2>&1')
   L.push('if errorlevel 1 goto chrome_fail')
   L.push('call :log "Chrome do puppeteer OK."')
@@ -800,7 +828,7 @@ function buildAutoStartBat(): string {
 // ---------------------------------------------------------------------------
 
 function buildReadme(url: string): string {
-  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp
+  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.4)
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -830,6 +858,8 @@ no SQL Server nem no IIS).
      e abra o Instalar.bat de novo.
    - Depois ele instala as dependências automaticamente (só na primeira vez) e
      baixa o navegador **Chrome** que o conector usa (pode levar alguns minutos).
+     Se um download anterior do Chrome ficou pela metade (cache corrompido), o
+     Instalar.bat detecta e refaz o download automaticamente.
    - Todo o andamento fica registrado no arquivo \`instalacao.log\`, na mesma pasta.
 3. Dê dois cliques em **Iniciar.bat**.
 4. Na **primeira execução**, o conector pode pedir a chave de integração (ela fica
@@ -947,7 +977,7 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
 function buildPackageJson(): string {
   return toCrlfText(`{
   "name": "mhmixx-connector",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
   "main": "index.js",
   "scripts": {
