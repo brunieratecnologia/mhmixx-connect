@@ -1,4 +1,4 @@
-// MHMIXX CONNECT v0.0.4 — Conector Local Windows (whatsapp-web.js)
+// MHMIXX CONNECT v0.0.5 — Conector Local Windows (whatsapp-web.js)
 // Conteúdo dos arquivos do pacote ZIP que o administrador baixa na tela Integrações.
 // Tudo em português. O conector roda no Windows 10, não abre portas no roteador e
 // não interfere no SIC/SQL Server/IIS: apenas faz HTTPS de saída para o servidor.
@@ -108,7 +108,15 @@ function assertPackageFile(name: string, content: string): void {
 function buildIndexJs(url: string): string {
   return toCrlfText(`/**
  * MHMIXX CONNECT — Conector Local Windows para WhatsApp (whatsapp-web.js)
- * v0.0.4
+ * v0.0.5
+ *
+ * v0.0.5: o chrome.exe é LOCALIZADO de forma explícita no cache do Puppeteer
+ *  (findChromeExecutable: percorre %USERPROFILE%.cachepuppeteerchromewin64-*
+ *  e escolhe o executável mais recente) e passado no executablePath do
+ *  puppeteer.launch. O puppeteer procura uma versão FIXA (ex.: 146.0.7680.31):
+ *  se o download instalar outra versão, o launch falha com "Could not find
+ *  Chrome" mesmo depois de "Chrome baixado com sucesso" — por isso o caminho
+ *  exato encontrado é logado ("Chrome encontrado em: <caminho>") e usado.
  *
  * Fluxo:
  *  1. Mostra QR Code no terminal para vincular o WhatsApp (sessão persistente LocalAuth).
@@ -131,7 +139,7 @@ const readline = require('readline')
 const { Client, LocalAuth } = require('whatsapp-web.js')
 const qrTerminal = require('qrcode-terminal')
 
-const APP_VERSION = '0.0.4'
+const APP_VERSION = '0.0.5'
 const ROOT = __dirname
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const LOCK_PATH = path.join(os.tmpdir(), 'mhmixx-connector.lock')
@@ -251,11 +259,50 @@ function removeCorruptedChromeCache() {
   }
 }
 
+function findChromeExecutable() {
+  // Localiza o chrome.exe no cache do Puppeteer de forma EXPLÍCITA: percorre
+  // %USERPROFILE%.cachepuppeteerchromewin64-* e devolve o executável mais
+  // recente (por data de modificação da pasta). Robusto contra divergência de
+  // versão — o puppeteer procura UMA versão fixa; se o download trouxe outra,
+  // a resolução interna dele falha mesmo com o Chrome presente no disco.
+  const base = path.join(os.homedir(), '.cache', 'puppeteer', 'chrome')
+  let entries = []
+  try {
+    entries = fs.readdirSync(base, { withFileTypes: true })
+  } catch { return '' } // sem cache ainda — nada encontrado
+  let best = ''
+  let bestTime = -1
+  for (const e of entries) {
+    if (!e.isDirectory() || !/^win64-/.test(e.name)) continue
+    const exe = path.join(base, e.name, 'chrome-win64', 'chrome.exe')
+    if (!fs.existsSync(exe)) continue
+    let mtime = 0
+    try { mtime = fs.statSync(path.join(base, e.name)).mtimeMs } catch { mtime = 0 }
+    if (mtime >= bestTime) {
+      bestTime = mtime
+      best = exe
+    }
+  }
+  return best
+}
+
 function ensureChrome() {
+  // 1) Cache do Puppeteer: procura o chrome.exe explicitamente (qualquer versão).
+  const found = findChromeExecutable()
+  if (found) {
+    console.log('Chrome encontrado em: ' + found)
+    return found
+  }
+  // 2) Resolução oficial do puppeteer (quando disponível e existente).
   try {
     const p = require('puppeteer')
-    if (fs.existsSync(p.executablePath())) return true
-  } catch { /* puppeteer não resolvido daqui — tenta via npx */ }
+    const official = p.executablePath()
+    if (official && fs.existsSync(official)) {
+      console.log('Chrome encontrado em: ' + official)
+      return official
+    }
+  } catch { /* puppeteer não resolvido daqui — tenta baixar */ }
+  // 3) Rede de segurança: baixa o Chrome e localiza o executável de novo.
   removeCorruptedChromeCache()
   console.log('Chrome do Puppeteer nao encontrado. Baixando (pode levar alguns minutos)...')
   try {
@@ -268,15 +315,20 @@ function ensureChrome() {
       { stdio: 'inherit', shell: true },
     )
     if (r.status === 0) {
-      console.log('Chrome baixado com sucesso.')
-      return true
+      const downloaded = findChromeExecutable()
+      if (downloaded) {
+        console.log('Chrome baixado com sucesso. Chrome encontrado em: ' + downloaded)
+        return downloaded
+      }
+      console.error('Chrome baixado, mas o chrome.exe nao foi localizado no cache do Puppeteer.')
+    } else {
+      console.error('Download do Chrome retornou codigo ' + r.status + '.')
     }
-    console.error('Download do Chrome retornou codigo ' + r.status + '.')
   } catch (err) {
     console.error('Falha ao baixar o Chrome: ' + (err && err.message ? err.message : err))
   }
   console.error('Execute o Instalar.bat novamente, ou rode manualmente: npx puppeteer browsers install chrome')
-  return false
+  return ''
 }
 
 // ---------------------------------------------------------------------------
@@ -289,18 +341,22 @@ let senderPhone = ''
 let sendingEnabled = false // Controlado pelo painel: pausado = nenhum envio
 const deliveryAcks = {} // wa_message_id -> id do item na fila (para ack de entrega)
 
-function initWhatsApp() {
+function initWhatsApp(chromePath) {
+  const puppeteerOpts = {
+    headless: true,
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+    ],
+  }
+  // O caminho resolvido explicitamente entra no launch: nunca confiar só na
+  // resolução interna de versão do puppeteer (fonte do "Could not find Chrome").
+  if (chromePath) puppeteerOpts.executablePath = chromePath
   client = new Client({
     authStrategy: new LocalAuth({ dataPath: path.join(ROOT, '.wwebjs_auth') }),
-    puppeteer: {
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-      ],
-    },
+    puppeteer: puppeteerOpts,
   })
 
   client.on('qr', (qr) => {
@@ -357,12 +413,11 @@ function initWhatsApp() {
     // Rede de segurança: se o Chrome faltar, baixa e tenta uma única vez de novo.
     if (!chromeRetry && /Could not find Chrome/i.test(String(err.message))) {
       chromeRetry = true
-      if (ensureChrome()) {
+      const retryPath = ensureChrome()
+      if (retryPath) {
         console.log('Tentando iniciar o WhatsApp novamente...')
-        client.initialize().catch((e2) => {
-          console.error('Erro ao reinicializar WhatsApp:', e2.message)
-          waStatus = 'desconectado'
-        })
+        client = null
+        initWhatsApp(retryPath) // novo Client com o executablePath recém-resolvido
       }
     }
   })
@@ -504,10 +559,11 @@ async function main() {
   }
 
   // O whatsapp-web.js usa o Chrome gerenciado pelo Puppeteer. Sem ele, a
-  // inicialização falha com "Could not find Chrome" — baixa na hora se faltar.
-  ensureChrome()
+  // inicialização falha com "Could not find Chrome". O executável é
+  // localizado/baixado aqui e passado EXPLICITAMENTE no launch.
+  const chromePath = ensureChrome()
 
-  initWhatsApp()
+  initWhatsApp(chromePath)
   await heartbeat()
   setInterval(heartbeat, (cfgHolder.value.heartbeat_ms || 60000))
   setInterval(pollQueue, (cfgHolder.value.poll_interval_ms || 60000))
@@ -870,7 +926,7 @@ function buildAutoStartBat(): string {
 // ---------------------------------------------------------------------------
 
 function buildReadme(url: string): string {
-  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.4)
+  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.5)
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -1027,7 +1083,7 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
 function buildPackageJson(): string {
   return toCrlfText(`{
   "name": "mhmixx-connector",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
   "main": "index.js",
   "scripts": {
