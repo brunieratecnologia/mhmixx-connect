@@ -183,10 +183,14 @@ for (const f of files) {
   }
 }
 
-// v0.0.4 — ensureChrome do index.js: limpa cache win64-* corrompido antes do
-// download e chama o CLI do puppeteer com comando em STRING ÚNICA (array de
+// v0.0.5 — ensureChrome do index.js: limpa cache win64-* corrompido antes do
+// download, chama o CLI do puppeteer com comando em STRING ÚNICA (array de
 // args + shell:true disparava DEP0190 e o argumento "chrome" se perdia — o CLI
-// imprimia só a ajuda, sem baixar nada).
+// imprimia só a ajuda, sem baixar nada), LOCALIZA o chrome.exe explicitamente no
+// cache (findChromeExecutable — o puppeteer procura versão fixa e falha com
+// "Could not find Chrome" mesmo após o download bem-sucedido) e o passa como
+// executablePath no launch; o Microsoft Edge instalado é aceito como fallback
+// antes de qualquer download novo (findEdgeExecutable).
 {
   const idx = files.find((f) => f.name === 'index.js')
   if (!idx) {
@@ -201,6 +205,27 @@ for (const f of files) {
       if (idxSpawn < idxCleanup)
         fail('index.js: limpeza de cache precisa rodar ANTES do download do Chrome')
       else ok('index.js: limpeza de cache corrompido antes do download (ensureChrome)')
+      // v0.0.5 — localização explícita do chrome.exe + executablePath no launch.
+      const idxEdge = c.indexOf('function findEdgeExecutable()')
+      const idxLaunchPath = c.indexOf('puppeteerOpts.executablePath = chromePath')
+      if (!c.includes('function findChromeExecutable()'))
+        fail('index.js: findChromeExecutable ausente (localização explícita do chrome.exe)')
+      else if (idxLaunchPath === -1)
+        fail('index.js: executablePath do Chrome não entra no puppeteer.launch')
+      else ok('index.js: chrome.exe localizado no cache e passado no executablePath')
+      if (idxEdge === -1) {
+        fail('index.js: findEdgeExecutable ausente (fallback do Microsoft Edge)')
+      } else {
+        for (const needle of [
+          "'Microsoft', 'Edge', 'Application', 'msedge.exe'",
+          'App Paths\\\\msedge.exe',
+        ]) {
+          if (!c.includes(needle)) fail(`index.js: fallback do Edge sem ${needle}`)
+        }
+        if (idxEdge < idxLaunchPath && idxEdge > c.indexOf('function findChromeExecutable()'))
+          ok('index.js: Microsoft Edge instalado aceito como fallback antes de baixar')
+        else fail('index.js: fallback do Edge fora de ordem no ensureChrome')
+      }
       for (const needle of [
         "path.join(os.homedir(), '.cache', 'puppeteer', 'chrome')",
         '/^win64-/',
@@ -218,12 +243,12 @@ for (const f of files) {
     const v = c.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
     const pkg = files.find((f) => f.name === 'package.json')
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')
-    if (v !== '0.0.4') fail(`index.js: APP_VERSION deveria ser 0.0.4, veio ${v}`)
+    if (v !== '0.0.5') fail(`index.js: APP_VERSION deveria ser 0.0.5, veio ${v}`)
     else if (!pkg || JSON.parse(pkg.content).version !== v)
       fail('index.js: package.json com versão divergente')
     else if (!readme || !readme.content.includes('v' + v))
       fail('index.js: LEIA-ME com versão divergente')
-    else ok('index.js: versão 0.0.4 coerente com package.json e LEIA-ME')
+    else ok('index.js: versão 0.0.5 coerente com package.json e LEIA-ME')
   }
 }
 

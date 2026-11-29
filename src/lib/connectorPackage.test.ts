@@ -1,4 +1,4 @@
-// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.4.
+// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.5.
 // v0.0.3: Instalar.bat baixa o Chrome do Puppeteer (npx puppeteer browsers install
 // chrome) — sem isso o conector falhava com "Could not find Chrome"; o index.js
 // tem rede de segurança (ensureChrome) e diagnóstico claro de chave (401 x ausente).
@@ -9,6 +9,13 @@
 // browser folder ... exists but the executable ... is missing"). A etapa
 // :install_chrome passa a detectar e remover o cache corrompido antes de
 // baixar (rmdir /s /q), com fluxo 100% goto/rótulos (sem blocos).
+// v0.0.5: após "Chrome baixado com sucesso" o whatsapp-web.js ainda falhava com
+// "Could not find Chrome (ver. 146.0.7680.31)" — o puppeteer procura uma versão
+// FIXA e o download pode trazer outra. O index.js passa a LOCALIZAR o chrome.exe
+// explicitamente no cache (findChromeExecutable: varre %USERPROFILE%\.cache\
+// puppeteer\chrome\win64-* e escolhe o executável mais recente) e passá-lo como
+// executablePath no launch; sem Chrome no cache, o Microsoft Edge instalado é
+// aceito como fallback antes de qualquer download novo.
 // Espelha a validação do pacote, mas usando o runner de testes do projeto:
 //  - NENHUM parêntese em linha de echo nem bloco multilinha if/for (a causa real
 //    de ". foi inesperado neste momento." — parênteses em `for /f ... in ('cmd')`
@@ -187,14 +194,47 @@ describe('pacote do conector — scripts .bat', () => {
     expect(index).toContain('chave de integração REJEITADA pelo servidor (HTTP 401)')
     // A chave em si NUNCA vai para o log (nem trecho dela).
     expect(index).not.toMatch(/console\.(log|warn|error)\([^)]*integration_key/)
-    expect(index).toMatch(/APP_VERSION = '0\.0\.4'/)
+    expect(index).toMatch(/APP_VERSION = '0\.0\.5'/)
+  })
+
+  it('index.js v0.0.5: localiza o chrome.exe explicitamente e o passa no executablePath do launch', () => {
+    const index = files.find((f) => f.name === 'index.js')!.content
+    // Varredura do cache do Puppeteer em busca do executável (qualquer versão).
+    expect(index).toContain('function findChromeExecutable()')
+    expect(index).toContain("path.join(base, e.name, 'chrome-win64', 'chrome.exe')")
+    // O caminho resolvido entra EXPLICITAMENTE no puppeteer.launch — nunca
+    // confiar só na resolução de versão fixa interna (fonte do "Could not find
+    // Chrome" mesmo após o download bem-sucedido).
+    expect(index).toContain('puppeteerOpts.executablePath = chromePath')
+    // Ordem: caminho do cache → resolução oficial → Edge → download.
+    const idxFind = index.indexOf('function findChromeExecutable()')
+    const idxEdge = index.indexOf('function findEdgeExecutable()')
+    const idxDownload = index.indexOf("'npx puppeteer browsers install chrome'")
+    expect(idxFind).toBeGreaterThan(-1)
+    expect(idxEdge).toBeGreaterThan(idxFind)
+    expect(idxDownload).toBeGreaterThan(idxEdge)
+  })
+
+  it('index.js v0.0.5: Microsoft Edge instalado é aceito como fallback antes de baixar o Chrome', () => {
+    const index = files.find((f) => f.name === 'index.js')!.content
+    expect(index).toContain('function findEdgeExecutable()')
+    // Caminhos padrão de instalação do Edge + consulta ao registro (App Paths).
+    expect(index).toContain("'Microsoft', 'Edge', 'Application', 'msedge.exe'")
+    expect(index).toContain('App Paths\\\\msedge.exe')
+    // O fallback roda ANTES do download (evita baixar ~150 MB à toa) e o
+    // download continua sendo a última rede de segurança.
+    const idxEdgeUse = index.indexOf('findEdgeExecutable()')
+    const idxDownload = index.indexOf("'npx puppeteer browsers install chrome'")
+    expect(idxEdgeUse).toBeGreaterThan(-1)
+    expect(idxDownload).toBeGreaterThan(idxEdgeUse)
+    expect(index).toContain('Usando o Microsoft Edge instalado como alternativa')
   })
 
   it('index.js: ensureChrome limpa cache corrompido ANTES de baixar e chama o CLI sem perder o argumento', () => {
     const index = files.find((f) => f.name === 'index.js')!.content
     // A rotina de limpeza existe e roda antes do download (ordem garantida).
     const idxCleanup = index.indexOf('removeCorruptedChromeCache()')
-    const idxDownload = index.indexOf("'npx puppeteer browsers install chrome'")
+    const idxDownload = index.lastIndexOf("'npx puppeteer browsers install chrome'")
     expect(idxCleanup).toBeGreaterThan(-1)
     expect(idxDownload).toBeGreaterThan(idxCleanup)
     // Detecta pastas win64-* sem chrome.exe e remove recursivamente (fs.rmSync).
@@ -215,7 +255,7 @@ describe('pacote do conector — scripts .bat', () => {
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')!.content
     const v = index.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
-    expect(v).toBe('0.0.4')
+    expect(v).toBe('0.0.5')
     expect(pkg.version).toBe(v)
     expect(readme).toContain('v' + v)
     // Cabeçalho impresso no log usa a constante (sem versão crava à mão).

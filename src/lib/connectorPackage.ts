@@ -117,6 +117,8 @@ function buildIndexJs(url: string): string {
  *  se o download instalar outra versão, o launch falha com "Could not find
  *  Chrome" mesmo depois de "Chrome baixado com sucesso" — por isso o caminho
  *  exato encontrado é logado ("Chrome encontrado em: <caminho>") e usado.
+ *  Se o cache estiver vazio, o Microsoft Edge instalado (msedge.exe) é aceito
+ *  como fallback antes de qualquer download novo do Chrome.
  *
  * Fluxo:
  *  1. Mostra QR Code no terminal para vincular o WhatsApp (sessão persistente LocalAuth).
@@ -286,6 +288,29 @@ function findChromeExecutable() {
   return best
 }
 
+function findEdgeExecutable() {
+  // Fallback: o Microsoft Edge instalado (msedge.exe) usa o mesmo motor do
+  // Chrome e funciona com o whatsapp-web.js. Consulta o registro do Windows
+  // (App Paths) e os caminhos de instalação padrão — sem abrir o navegador.
+  const cands = [
+    path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env['LOCALAPPDATA'] || path.join(os.homedir(), 'AppData', 'Local'), 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  ]
+  for (const exe of cands) {
+    try {
+      if (fs.existsSync(exe)) return exe
+    } catch { /* caminho inacessível — tenta o próximo */ }
+  }
+  try {
+    const r = require('child_process')
+      .spawnSync('reg query "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe" /ve', { encoding: 'utf8', shell: true })
+    const m = r.stdout && String(r.stdout).match(/REG_SZs+(S+msedge.exe)/i)
+    if (m && fs.existsSync(m[1])) return m[1]
+  } catch { /* sem registro acessível — segue sem Edge */ }
+  return ''
+}
+
 function ensureChrome() {
   // 1) Cache do Puppeteer: procura o chrome.exe explicitamente (qualquer versão).
   const found = findChromeExecutable()
@@ -302,7 +327,14 @@ function ensureChrome() {
       return official
     }
   } catch { /* puppeteer não resolvido daqui — tenta baixar */ }
-  // 3) Rede de segurança: baixa o Chrome e localiza o executável de novo.
+  // 3) Fallback: Microsoft Edge instalado (mesmo motor do Chrome) — evita um
+  // download de ~150 MB quando já há um navegador Chromium válido no disco.
+  const edge = findEdgeExecutable()
+  if (edge) {
+    console.log('Chrome do Puppeteer nao encontrado. Usando o Microsoft Edge instalado como alternativa: ' + edge)
+    return edge
+  }
+  // 4) Rede de segurança: baixa o Chrome e localiza o executável de novo.
   removeCorruptedChromeCache()
   console.log('Chrome do Puppeteer nao encontrado. Baixando (pode levar alguns minutos)...')
   try {

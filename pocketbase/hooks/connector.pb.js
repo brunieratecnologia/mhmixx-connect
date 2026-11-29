@@ -28,23 +28,26 @@ cronAdd('materialize_schedules', '* * * * *', () => {
   const TZ = 'America/Sao_Paulo'
   const app = $app
 
-  // "YYYY-MM-DD HH:MM:SS" no fuso de São Paulo
+  // "YYYY-MM-DD HH:MM:SS" no fuso de São Paulo — aritmética UTC-3 FIXA
+  // (America/Sao_Paulo não tem horário de verão). NUNCA usar Intl aqui: o
+  // JSVM do PocketBase não tem o objeto Intl e qualquer Intl.DateTimeFormat
+  // derruba o cron inteiro com "ReferenceError: Intl is not defined".
   const spNow = (date) => {
-    const p = {}
-    for (const part of new Intl.DateTimeFormat('en-CA', {
-      timeZone: TZ,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).formatToParts(date)) {
-      if (part.type !== 'literal') p[part.type] = part.value
-    }
-    if (p.hour === '24') p.hour = '00'
-    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
+    const d = new Date(date.getTime() - 3 * 3600000)
+    const pad = (n) => String(n).padStart(2, '0')
+    return (
+      d.getUTCFullYear() +
+      '-' +
+      pad(d.getUTCMonth() + 1) +
+      '-' +
+      pad(d.getUTCDate()) +
+      ' ' +
+      pad(d.getUTCHours()) +
+      ':' +
+      pad(d.getUTCMinutes()) +
+      ':' +
+      pad(d.getUTCSeconds())
+    )
   }
 
   // Converte "YYYY-MM-DD HH:MM:SS" em São Paulo para o instante UTC (UTC-3 fixo).
@@ -89,11 +92,9 @@ cronAdd('materialize_schedules', '* * * * *', () => {
       if (freq === 'unico' && sched.getString('start_date', '') !== today) continue
 
       if (freq === 'semanal') {
-        const wdShort = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short' })
-          .format(new Date())
-          .slice(0, 2)
-        const wdMap = { Su: 0, Mo: 1, Tu: 2, We: 3, Th: 4, Fr: 5, Sa: 6 }
-        if (!(weekdays || []).includes(wdMap[wdShort])) continue
+        // Dia da semana em São Paulo (UTC-3 fixo) — sem Intl (indisponível no JSVM).
+        const wd = new Date(Date.now() - 3 * 3600000).getUTCDay()
+        if (!(weekdays || []).includes(wd)) continue
       }
 
       let timesRecords = []
@@ -301,13 +302,35 @@ routerAdd(
     try {
       cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
     } catch (_) {}
-    if (!cfg || !provided || !cfg.getString('integration_key', '')) {
+    // Diagnóstico do 401 SEM expor segredo: loga a RAZÃO da rejeição e no
+    // máximo o PREFIXO de 6 caracteres da chave recebida e do hash guardado.
+    const stored = cfg ? cfg.getString('integration_key', '') : ''
+    const prefixOf = (v) => (v ? String(v).slice(0, 6) : '(ausente)')
+    const unauthorized = (reason) => {
+      console.warn('connector pending: chave REJEITADA — ' + reason)
       return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
     }
-    const stored = cfg.getString('integration_key', '')
+    if (!cfg || !stored) {
+      return unauthorized(
+        'hash da chave ausente no banco (prefixo recebido: ' + prefixOf(provided) + ')',
+      )
+    }
+    if (!provided) {
+      return unauthorized('header X-Integration-Key ausente ou vazio no request')
+    }
     if (stored !== provided && $security.sha256(provided) !== stored) {
-      return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+      const looksHash = /^[0-9a-f]{64}$/.test(String(provided))
+      return unauthorized(
+        'sha256 da chave recebida não corresponde ao hash guardado (prefixo recebido: ' +
+          prefixOf(provided) +
+          ', prefixo guardado: ' +
+          stored.slice(0, 6) +
+          (looksHash
+            ? '; o valor recebido parece ser o PRÓPRIO HASH — o config.json embutiu o hash em vez da chave pura; gere uma nova chave e baixe o pacote de novo'
+            : ''),
+      )
     }
+    console.log('connector pending: chave ACEITA (prefixo ' + prefixOf(provided) + ')')
 
     const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
 
@@ -336,22 +359,22 @@ routerAdd(
       }
     } catch (_) {}
 
-    // "Agora" no fuso de São Paulo (UTC-3 fixo) como corte da fila.
-    const p = {}
-    for (const part of new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Sao_Paulo',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).formatToParts(new Date())) {
-      if (part.type !== 'literal') p[part.type] = part.value
-    }
-    if (p.hour === '24') p.hour = '00'
-    const cutoff = `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
+    // "Agora" no fuso de São Paulo (UTC-3 fixo) como corte da fila — sem Intl
+    // (o JSVM do PocketBase não tem o objeto Intl).
+    const d = new Date(Date.now() - 3 * 3600000)
+    const pad = (n) => String(n).padStart(2, '0')
+    const cutoff =
+      d.getUTCFullYear() +
+      '-' +
+      pad(d.getUTCMonth() + 1) +
+      '-' +
+      pad(d.getUTCDate()) +
+      ' ' +
+      pad(d.getUTCHours()) +
+      ':' +
+      pad(d.getUTCMinutes()) +
+      ':' +
+      pad(d.getUTCSeconds())
 
     // No modo de testes, apenas mensagens de teste (is_test = true) entram na
     // fila do conector; no modo produção, apenas as mensagens reais.
@@ -395,13 +418,35 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/reserve', (e) => {
   try {
     cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
   } catch (_) {}
-  if (!cfg || !provided || !cfg.getString('integration_key', '')) {
+  // Diagnóstico do 401 SEM expor segredo: loga a RAZÃO da rejeição e no máximo
+  // o PREFIXO de 6 caracteres da chave recebida e do hash guardado.
+  const storedKey = cfg ? cfg.getString('integration_key', '') : ''
+  const prefixOf = (v) => (v ? String(v).slice(0, 6) : '(ausente)')
+  const unauthorized = (reason) => {
+    console.warn('connector reserve: chave REJEITADA — ' + reason)
     return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
   }
-  const storedKey = cfg.getString('integration_key', '')
+  if (!cfg || !storedKey) {
+    return unauthorized(
+      'hash da chave ausente no banco (prefixo recebido: ' + prefixOf(provided) + ')',
+    )
+  }
+  if (!provided) {
+    return unauthorized('header X-Integration-Key ausente ou vazio no request')
+  }
   if (storedKey !== provided && $security.sha256(provided) !== storedKey) {
-    return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+    const looksHash = /^[0-9a-f]{64}$/.test(String(provided))
+    return unauthorized(
+      'sha256 da chave recebida não corresponde ao hash guardado (prefixo recebido: ' +
+        prefixOf(provided) +
+        ', prefixo guardado: ' +
+        storedKey.slice(0, 6) +
+        (looksHash
+          ? '; o valor recebido parece ser o PRÓPRIO HASH — o config.json embutiu o hash em vez da chave pura; gere uma nova chave e baixe o pacote de novo'
+          : ''),
+    )
   }
+  console.log('connector reserve: chave ACEITA (prefixo ' + prefixOf(provided) + ')')
 
   const body = e.requestInfo().body || {}
   const id = String(body.id || '')
@@ -472,13 +517,35 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
   try {
     cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
   } catch (_) {}
-  if (!cfg || !provided || !cfg.getString('integration_key', '')) {
+  // Diagnóstico do 401 SEM expor segredo: loga a RAZÃO da rejeição e no máximo
+  // o PREFIXO de 6 caracteres da chave recebida e do hash guardado.
+  const storedKey = cfg ? cfg.getString('integration_key', '') : ''
+  const prefixOf = (v) => (v ? String(v).slice(0, 6) : '(ausente)')
+  const unauthorized = (reason) => {
+    console.warn('connector result: chave REJEITADA — ' + reason)
     return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
   }
-  const storedKey = cfg.getString('integration_key', '')
+  if (!cfg || !storedKey) {
+    return unauthorized(
+      'hash da chave ausente no banco (prefixo recebido: ' + prefixOf(provided) + ')',
+    )
+  }
+  if (!provided) {
+    return unauthorized('header X-Integration-Key ausente ou vazio no request')
+  }
   if (storedKey !== provided && $security.sha256(provided) !== storedKey) {
-    return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+    const looksHash = /^[0-9a-f]{64}$/.test(String(provided))
+    return unauthorized(
+      'sha256 da chave recebida não corresponde ao hash guardado (prefixo recebido: ' +
+        prefixOf(provided) +
+        ', prefixo guardado: ' +
+        storedKey.slice(0, 6) +
+        (looksHash
+          ? '; o valor recebido parece ser o PRÓPRIO HASH — o config.json embutiu o hash em vez da chave pura; gere uma nova chave e baixe o pacote de novo'
+          : ''),
+    )
   }
+  console.log('connector result: chave ACEITA (prefixo ' + prefixOf(provided) + ')')
 
   const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
   const body = e.requestInfo().body || {}
@@ -597,13 +664,36 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/heartbeat', (e) => {
   try {
     cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
   } catch (_) {}
-  if (!cfg || !provided || !cfg.getString('integration_key', '')) {
+  // Diagnóstico do 401 SEM expor segredo: loga a RAZÃO da rejeição e no máximo
+  // o PREFIXO de 6 caracteres da chave recebida e do hash guardado (o valor
+  // completo da chave NUNCA vai para o log).
+  const storedKey = cfg ? cfg.getString('integration_key', '') : ''
+  const prefixOf = (v) => (v ? String(v).slice(0, 6) : '(ausente)')
+  const unauthorized = (reason) => {
+    console.warn('connector heartbeat: chave REJEITADA — ' + reason)
     return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
   }
-  const storedKey = cfg.getString('integration_key', '')
+  if (!cfg || !storedKey) {
+    return unauthorized(
+      'hash da chave ausente no banco (prefixo recebido: ' + prefixOf(provided) + ')',
+    )
+  }
+  if (!provided) {
+    return unauthorized('header X-Integration-Key ausente ou vazio no request')
+  }
   if (storedKey !== provided && $security.sha256(provided) !== storedKey) {
-    return e.json(401, { error: 'Chave de integração inválida ou não configurada.' })
+    const looksHash = /^[0-9a-f]{64}$/.test(String(provided))
+    return unauthorized(
+      'sha256 da chave recebida não corresponde ao hash guardado (prefixo recebido: ' +
+        prefixOf(provided) +
+        ', prefixo guardado: ' +
+        storedKey.slice(0, 6) +
+        (looksHash
+          ? '; o valor recebido parece ser o PRÓPRIO HASH — o config.json embutiu o hash em vez da chave pura; gere uma nova chave e baixe o pacote de novo'
+          : ''),
+    )
   }
+  console.log('connector heartbeat: chave ACEITA (prefixo ' + prefixOf(provided) + ')')
 
   const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
   const body = e.requestInfo().body || {}
@@ -707,21 +797,21 @@ routerAdd(
       return e.json(403, { error: 'Apenas o Administrador geral pode enviar mensagem de teste.' })
     }
 
-    const p = {}
-    for (const part of new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Sao_Paulo',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).formatToParts(new Date())) {
-      if (part.type !== 'literal') p[part.type] = part.value
-    }
-    if (p.hour === '24') p.hour = '00'
-    const nowSp = `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
+    // "Agora" em São Paulo (UTC-3 fixo) — sem Intl (indisponível no JSVM).
+    const d = new Date(Date.now() - 3 * 3600000)
+    const pad = (n) => String(n).padStart(2, '0')
+    const nowSp =
+      d.getUTCFullYear() +
+      '-' +
+      pad(d.getUTCMonth() + 1) +
+      '-' +
+      pad(d.getUTCDate()) +
+      ' ' +
+      pad(d.getUTCHours()) +
+      ':' +
+      pad(d.getUTCMinutes()) +
+      ':' +
+      pad(d.getUTCSeconds())
 
     let cfg = null
     try {
@@ -753,7 +843,7 @@ routerAdd(
 
     const testText = String(
       body.text ||
-        'MHMIXX CONNECT v0.0.4 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
+        'MHMIXX CONNECT v0.0.5 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
     ).slice(0, 1000)
 
     const rec = new Record(e.app.findCollectionByNameOrId('queue_items'))
