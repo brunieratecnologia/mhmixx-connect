@@ -1,4 +1,4 @@
-// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.6.
+// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.7.
 // v0.0.3: Instalar.bat baixa o Chrome do Puppeteer (npx puppeteer browsers install
 // chrome) — sem isso o conector falhava com "Could not find Chrome"; o index.js
 // tem rede de segurança (ensureChrome) e diagnóstico claro de chave (401 x ausente).
@@ -21,6 +21,11 @@
 // qrcode entra como dependência do pacote (qrcode-terminal sai); o cliente HTTP
 // do index.js falha LOCALMENTE quando a chave está ausente/vazia (o 401 real do
 // usuário era "header X-Integration-Key ausente" — processo antigo sem chave).
+// v0.0.7: o npm install do pacote NUNCA exige compilador C++/Visual Studio —
+// nenhuma dependência nativa (canvas, sharp, sqlite3 etc.) pode entrar no
+// package.json embutido (qrcode ^0.2.7 puxava canvas via node-gyp); e o
+// Instalar.bat avisa antes de instalar quando o conector está em execução
+// (npm error cleanup EPERM com node.exe rodando em paralelo).
 // Espelha a validação do pacote, mas usando o runner de testes do projeto:
 //  - NENHUM parêntese em linha de echo nem bloco multilinha if/for (a causa real
 //    de ". foi inesperado neste momento." — parênteses em `for /f ... in ('cmd')`
@@ -30,7 +35,12 @@
 //  - CRLF puro, ASCII, sem BOM, chcp 65001, where node, nodejs.org/pt-br.
 import { describe, it, expect } from 'vitest'
 // Vitest já está no projeto (usado pelos testes de QA do template).
-import { buildConnectorFiles, isStoredHash } from './connectorPackage'
+import {
+  buildConnectorFiles,
+  assertNoNativeDependencies,
+  isStoredHash,
+  NATIVE_DEPENDENCY_BLOCKLIST,
+} from './connectorPackage'
 
 const BAT_LOG = {
   'Instalar.bat': 'instalacao.log',
@@ -199,7 +209,7 @@ describe('pacote do conector — scripts .bat', () => {
     expect(index).toContain('chave de integração REJEITADA pelo servidor (HTTP 401)')
     // A chave em si NUNCA vai para o log (nem trecho dela).
     expect(index).not.toMatch(/console\.(log|warn|error)\([^)]*integration_key/)
-    expect(index).toMatch(/APP_VERSION = '0\.0\.6'/)
+    expect(index).toMatch(/APP_VERSION = '0\.0\.7'/)
   })
 
   it('index.js v0.0.6: QR Code abre como IMAGEM no navegador, nunca ASCII no log', () => {
@@ -296,7 +306,7 @@ describe('pacote do conector — scripts .bat', () => {
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')!.content
     const v = index.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
-    expect(v).toBe('0.0.6')
+    expect(v).toBe('0.0.7')
     expect(pkg.version).toBe(v)
     expect(readme).toContain('v' + v)
     // Cabeçalho impresso no log usa a constante (sem versão crava à mão).
@@ -304,6 +314,126 @@ describe('pacote do conector — scripts .bat', () => {
     // package.json do conector: qrcode entra, qrcode-terminal sai.
     expect(pkg.dependencies['qrcode']).toBeTruthy()
     expect(pkg.dependencies['qrcode-terminal']).toBeUndefined()
+  })
+
+  it('package.json v0.0.7: NENHUMA dependência nativa no pacote — npm install nunca exige Visual Studio', () => {
+    const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
+    // Pacotes NATIVOS conhecidos (compilam via node-gyp — exigem toolset VC++).
+    const NATIVE_PKGS = [
+      'canvas',
+      'node-gyp',
+      'sharp',
+      'sqlite3',
+      'better-sqlite3',
+      'bcrypt',
+      'node-sass',
+      'fsevents',
+      'deasync',
+      'dbus-native',
+      'libxmljs',
+      'pkcs11js',
+      'ursa',
+      'webpack',
+    ]
+    // O npm visita TODAS essas chaves no install — nenhuma pode ter nativo.
+    const sections = [
+      'dependencies',
+      'devDependencies',
+      'optionalDependencies',
+      'peerDependencies',
+      'peerDependenciesMeta',
+    ] as const
+    for (const section of sections) {
+      const deps = (pkg as Record<string, Record<string, string | object>>)[section] || {}
+      for (const [name, spec] of Object.entries(deps)) {
+        for (const native of NATIVE_PKGS) {
+          expect([section, name, spec]).not.toHaveProperty('fail')
+          if (name === native) {
+            throw new Error(
+              `dependência NATIVA "${name}" em ${section} — o npm install passaria a exigir Visual Studio`,
+            )
+          }
+          // "canvas" escondido dentro de uma especificação de versão (ex.:
+          // "wa-sticker-formatter@npm:.../canvas") também é recusado.
+          if (typeof spec === 'string' && spec.includes(native)) {
+            throw new Error(`especificação de ${section} menciona "${native}": ${spec}`)
+          }
+        }
+      }
+    }
+    // Causa raiz exata deste bug: qrcode 0.2.x dependia LITERALMENTE de
+    // "canvas >= 0.4.3 <=1.0.4" — a versão embutida tem de ser 1.x (JS puro).
+    const qrcodeSpec = pkg.dependencies['qrcode']
+    expect(typeof qrcodeSpec).toBe('string')
+    expect(qrcodeSpec).toMatch(/^\^1\./)
+    // E nenhum NATIVO é o próprio "qrcode" — só para deixar a intenção clara.
+    expect(NATIVE_PKGS).not.toContain('qrcode')
+    // A lista de nativos do módulo é a mesma usada aqui (fonte única).
+    expect(NATIVE_DEPENDENCY_BLOCKLIST).toContain('canvas')
+  })
+
+  it('assertNoNativeDependencies: canvas no package.json do conector quebra a GERAÇÃO do ZIP', () => {
+    // O pacote tem de sair limpo.
+    expect(() =>
+      buildConnectorFiles('https://mhmixx.goskip.app/', 'chave-de-teste-0123456789abcdef'),
+    ).not.toThrow()
+    // O package.json gerado não contém "canvas" em NENHUMA posição.
+    const pkgRaw = files.find((f) => f.name === 'package.json')!.content
+    expect(pkgRaw.toLowerCase()).not.toContain('"canvas"')
+    expect(pkgRaw.toLowerCase()).not.toContain('node-gyp')
+    expect(pkgRaw.toLowerCase()).not.toContain('"sharp"')
+    expect(pkgRaw.toLowerCase()).not.toContain('"sqlite3"')
+    // A guarda exportada REPROVA cada nativo da lista, na seção que o npm visita.
+    for (const native of NATIVE_DEPENDENCY_BLOCKLIST) {
+      expect(() => assertNoNativeDependencies({ dependencies: { [native]: '^1.0.0' } })).toThrow(
+        /nativa proibida|nativo/i,
+      )
+      expect(() =>
+        assertNoNativeDependencies({ optionalDependencies: { [native]: '^1.0.0' } }),
+      ).toThrow(/nativa proibida|nativo/i)
+    }
+    // Deps puras passam normalmente (o pacote atual não explode).
+    expect(() =>
+      assertNoNativeDependencies({
+        dependencies: { 'whatsapp-web.js': '^1.26.0', qrcode: '^1.5.4' },
+      }),
+    ).not.toThrow()
+    // E um package.json VAZIO também não.
+    expect(() => assertNoNativeDependencies({})).not.toThrow()
+  })
+
+  it('v0.0.7: as dependências diretas do conector são exatamente whatsapp-web.js e qrcode (JS puro)', () => {
+    const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
+    const allDeps = Object.keys(pkg.dependencies || {})
+    // Allowlist explícita: nada além destes dois pode entrar (qualquer nova
+    // dependência precisa ser auditada quanto a módulos nativos primeiro).
+    expect(allDeps.sort()).toEqual(['qrcode', 'whatsapp-web.js'])
+    // A árvore transitiva de qrcode@1.x é JS puro (pngjs etc.); a de
+    // whatsapp-web.js não traz canvas sem o wa-sticker-formatter opcional.
+    expect(pkg.dependencies['qrcode']).toMatch(/^\^1\./)
+  })
+
+  it('Instalar.bat v0.0.7: avisa quando o conector está em execução antes do npm install', () => {
+    const lines = batLines('Instalar.bat', files.find((f) => f.name === 'Instalar.bat')!.content)
+    // Detecção pelo título da janela (o Iniciar.bat cria com este título).
+    expect(lines.some((l) => l.includes('WINDOWTITLE eq MHMIXX'))).toBe(true)
+    // Ordem: checagem de Node → aviso de conector em execução → npm install.
+    const idxCheck = lines.indexOf(':check_running')
+    const idxNpm = lines.findIndex((l) => l.includes('call npm install'))
+    expect(idxCheck).toBeGreaterThan(-1)
+    expect(idxCheck).toBeLessThan(idxNpm)
+    // Sem conector rodando, segue direto para instalar (não bloqueia).
+    expect(lines).toContain('if errorlevel 1 goto install_deps')
+    // Mensagem de aviso diz o que fazer (fechar janela / Parar.bat).
+    expect(lines.some((l) => l.includes('Parar.bat'))).toBe(true)
+    // Nenhum parêntese no trecho novo (fluxo goto/rótulos).
+    for (const l of lines.slice(idxCheck, idxNpm)) {
+      const t = l.trim()
+      if (t !== '') {
+        expect(/\(\s*$/.test(t)).toBe(false)
+        expect(/^\s*\)/.test(t)).toBe(false)
+      }
+    }
   })
 
   it('Configurar-Inicio-Automatico.bat: cria atalho na pasta Inicializar', () => {

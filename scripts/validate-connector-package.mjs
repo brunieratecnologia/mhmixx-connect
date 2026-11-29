@@ -11,6 +11,9 @@
 //     sintaxe OBRIGATÓRIA e ficam — mesma regra da guarda assertPackageFile);
 //   - cada .bat termina com pause e exit /b (nunca fecha sem mostrar o motivo);
 //   - cada .bat grava log com data/hora (rotina :log + LOGFILE);
+//   - v0.0.7: NENHUMA dependência NATIVA (canvas, sharp, sqlite3 etc.) no
+//     package.json embutido — o npm install no Windows NUNCA exige Visual
+//     Studio/node-gyp (o qrcode 0.2.x antigo puxava canvas via node-gyp);
 //   - config.json continua parseável como JSON.
 // Execução: node scripts/validate-connector-package.mjs
 // (os testes unitários equivalentes ficam em src/lib/connectorPackage.test.ts)
@@ -42,8 +45,11 @@ function loadTsModule(rel) {
   return mod.exports
 }
 
-const { buildConnectorFiles } = loadTsModule('src/lib/connectorPackage.ts')
+const { buildConnectorFiles, assertNoNativeDependencies, NATIVE_DEPENDENCY_BLOCKLIST } =
+  loadTsModule('src/lib/connectorPackage.ts')
 const { createZip } = loadTsModule('src/lib/zip.ts')
+// v0.0.7: guardas exportadas (assertNoNativeDependencies + blocklist) usadas
+// abaixo contra o package.json EMBUTIDO — mesma fonte que os testes unitários.
 
 // --- CRC32 (mesmo polinômio do zip.ts) --------------------------------------
 const CRC_TABLE = (() => {
@@ -157,7 +163,7 @@ for (const f of files) {
     for (const needle of [
       "require('whatsapp-web.js')",
       'LocalAuth',
-      'qrcode-terminal',
+      'qrcode',
       'X-Integration-Key',
       'config.json',
       'sendMessage',
@@ -243,12 +249,112 @@ for (const f of files) {
     const v = c.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
     const pkg = files.find((f) => f.name === 'package.json')
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')
-    if (v !== '0.0.6') fail(`index.js: APP_VERSION deveria ser 0.0.6, veio ${v}`)
+    if (v !== '0.0.7') fail(`index.js: APP_VERSION deveria ser 0.0.7, veio ${v}`)
     else if (!pkg || JSON.parse(pkg.content).version !== v)
       fail('index.js: package.json com versão divergente')
     else if (!readme || !readme.content.includes('v' + v))
       fail('index.js: LEIA-ME com versão divergente')
-    else ok('index.js: versão 0.0.6 coerente com package.json e LEIA-ME')
+    else ok('index.js: versão 0.0.7 coerente com package.json e LEIA-ME')
+  }
+}
+
+// v0.0.7 — NENHUMA dependência NATIVA no package.json do conector: o npm
+// install no Windows NUNCA pode exigir compilador C++/Visual Studio
+// (node-gyp). Causa real do bug: "qrcode": "^0.2.7" dependia LITERALMENTE de
+// "canvas >= 0.4.3 <=1.0.4" e o node-gyp quebrava com
+// "gyp ERR! find VS ... missing any VC++ toolset". A MESMA guarda
+// (assertNoNativeDependencies + NATIVE_DEPENDENCY_BLOCKLIST) do módulo é
+// exercitada aqui, contra o package.json EMBUTIDO no pacote.
+{
+  const pkg = files.find((f) => f.name === 'package.json')
+  if (!pkg) {
+    fail('package.json: ausente no pacote')
+  } else {
+    let parsed
+    try {
+      parsed = JSON.parse(pkg.content)
+    } catch (e) {
+      parsed = null
+      fail('package.json: JSON inválido: ' + e.message)
+    }
+    if (parsed) {
+      // 1. A guarda do módulo roda e aprova o pacote atual.
+      try {
+        assertNoNativeDependencies(parsed)
+        ok('package.json: sem dependência nativa (guarda assertNoNativeDependencies)')
+      } catch (e) {
+        fail('package.json: dependência nativa detectada pela guarda: ' + e.message)
+      }
+      // 2. Varredura independente, seção por seção (defesa em profundidade —
+      //    se a guarda do módulo mudar, esta checagem ainda reprova).
+      const sections = [
+        'dependencies',
+        'devDependencies',
+        'optionalDependencies',
+        'peerDependencies',
+      ]
+      let nativeFound = false
+      for (const section of sections) {
+        const deps = parsed[section] || {}
+        for (const [name, spec] of Object.entries(deps)) {
+          if (NATIVE_DEPENDENCY_BLOCKLIST.includes(name)) {
+            fail(
+              `package.json: dependência NATIVA "${name}" em "${section}" — exigiria Visual Studio`,
+            )
+            nativeFound = true
+          }
+          if (typeof spec === 'string') {
+            for (const native of NATIVE_DEPENDENCY_BLOCKLIST) {
+              if (spec.includes(native)) {
+                fail(
+                  `package.json: especificação de "${name}" em "${section}" menciona o nativo "${native}" ("${spec}")`,
+                )
+                nativeFound = true
+              }
+            }
+          }
+        }
+      }
+      if (!nativeFound) ok('package.json: varredura por seção não encontrou pacote nativo')
+      // 3. Causa raiz deste bug: qrcode tem de ser 1.x (JS puro, sem canvas).
+      const qr = (parsed.dependencies || {})['qrcode']
+      if (!qr) fail('package.json: dependência "qrcode" ausente')
+      else if (!/^\^1\./.test(qr))
+        fail(`package.json: "qrcode" deveria ser ^1.x (JS puro), veio "${qr}"`)
+      else ok('package.json: qrcode ^1.x (JS puro — sem canvas/node-gyp)')
+      // 4. Guarda REPROVA um nativo conhecido (prova de que ela funciona).
+      try {
+        assertNoNativeDependencies({ dependencies: { canvas: '^1.1.6' } })
+        fail('guarda: assertNoNativeDependencies NÃO reprovou canvas (guarda inoperante)')
+      } catch {
+        ok('guarda: assertNoNativeDependencies reprova canvas (comportamento anti-regressão)')
+      }
+    }
+  }
+}
+
+// v0.0.7 — Instalar.bat: aviso de conector em execução antes do npm install
+// (npm error cleanup EPERM com node.exe rodando em paralelo).
+{
+  const inst = files.find((f) => f.name === 'Instalar.bat')
+  if (!inst) {
+    fail('Instalar.bat: ausente no pacote')
+  } else {
+    const lines = inst.content.split('\r\n')
+    const idxCheck = lines.indexOf(':check_running')
+    const idxNpm = lines.findIndex((l) => l.includes('call npm install'))
+    if (idxCheck === -1)
+      fail('Instalar.bat: falta a checagem :check_running do conector em execução')
+    else if (idxNpm === -1) fail('Instalar.bat: falta npm install')
+    else if (idxCheck > idxNpm)
+      fail('Instalar.bat: :check_running precisa vir ANTES do npm install')
+    else if (!lines.some((l) => l.includes('WINDOWTITLE eq MHMIXX')))
+      fail('Instalar.bat: detecção do conector pelo WINDOWTITLE ausente')
+    else if (!lines.includes('if errorlevel 1 goto install_deps'))
+      fail('Instalar.bat: sem conector rodando, deve seguir direto para :install_deps')
+    else ok('Instalar.bat: aviso de conector em execução antes do npm install')
+    if (!lines.some((l) => l.includes('Parar.bat')))
+      fail('Instalar.bat: aviso deveria mencionar Parar.bat')
   }
 }
 
@@ -298,14 +404,17 @@ for (const f of files) {
     else if (!c.includes("'X-Integration-Key': key"))
       fail('index.js: header X-Integration-Key não é enviado da variável guardada')
     else ok('index.js: chamadas nunca viajam sem o header X-Integration-Key')
-    // package.json do conector: qrcode entra, qrcode-terminal sai.
+    // package.json do conector: qrcode entra (versão 1.x, JS puro — o 0.2.x
+    // dependia de "canvas", módulo nativo), qrcode-terminal sai.
     if (!pkg) fail('package.json: ausente no pacote')
     else {
       const deps = JSON.parse(pkg.content).dependencies || {}
       if (!deps['qrcode']) fail('package.json: dependência "qrcode" ausente')
+      else if (!/^\^1\./.test(deps['qrcode']))
+        fail(`package.json: "qrcode" deveria ser ^1.x (JS puro), veio "${deps['qrcode']}"`)
       else if (deps['qrcode-terminal'])
         fail('package.json: "qrcode-terminal" deveria sair das dependências')
-      else ok('package.json: dependência "qrcode" presente (sem qrcode-terminal)')
+      else ok('package.json: dependência "qrcode" ^1.x presente (sem qrcode-terminal, sem canvas)')
     }
   }
 }

@@ -143,7 +143,7 @@ export default function Integracoes() {
   const [testBusy, setTestBusy] = useState(false)
   const [testContact, setTestContact] = useState('')
   const [testText, setTestText] = useState(
-    'MHMIXX CONNECT v0.0.4 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
+    'MHMIXX CONNECT v0.0.5 — mensagem de teste do conector local de WhatsApp. Se você recebeu esta mensagem, a integração está funcionando.',
   )
   const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [contacts, setContacts] = useState<Array<{ id: string; name: string; phone: string }>>([])

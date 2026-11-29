@@ -1,4 +1,11 @@
-// MHMIXX CONNECT v0.0.5 — Conector Local Windows (whatsapp-web.js)
+// MHMIXX CONNECT v0.0.7 — Conector Local Windows (whatsapp-web.js)
+// v0.0.7: o npm install do pacote FALHAVA em Windows sem Visual Studio com
+//  node-gyp ("gyp ERR! find VS ... missing any VC++ toolset") compilando o
+//  módulo nativo "canvas". Causa raiz: "qrcode": "^0.2.7" (pacote de 2012)
+//  depende LITERALMENTE de "canvas >= 0.4.3 <=1.0.4" (nativo). Subiu para
+//  qrcode ^1.5.4 (JavaScript puro: pngjs/yargs/dijkstrajs — toDataURL gera o
+//  PNG sem canvas). REGRA NOVA: NENHUMA dependência do pacote pode ser nativa
+//  ou exigir node-gyp — varredura automática em teste + validador (ver abaixo).
 // Conteúdo dos arquivos do pacote ZIP que o administrador baixa na tela Integrações.
 // Tudo em português. O conector roda no Windows 10, não abre portas no roteador e
 // não interfere no SIC/SQL Server/IIS: apenas faz HTTPS de saída para o servidor.
@@ -108,7 +115,12 @@ function assertPackageFile(name: string, content: string): void {
 function buildIndexJs(url: string): string {
   return toCrlfText(`/**
  * MHMIXX CONNECT — Conector Local Windows para WhatsApp (whatsapp-web.js)
- * v0.0.6
+ * v0.0.7
+ *
+ * v0.0.7: dependências 100% JavaScript puro — o Instalar.bat NÃO exige
+ *  compilador C++/Visual Studio. O pacote "qrcode" subiu da v0.2.7 (2012,
+ *  que puxava o módulo NATIVO "canvas" via node-gyp) para ^1.5.4, que gera
+ *  o PNG do QR Code em JavaScript puro (pngjs).
  *
  * v0.0.6: o QR Code sai como IMAGEM no NAVEGADOR — gravamos qrcode.html com o
  *  PNG embutido em base64 e abrimos com "start qrcode.html" (navegador padrão
@@ -149,7 +161,7 @@ const readline = require('readline')
 const { Client, LocalAuth } = require('whatsapp-web.js')
 const qrcode = require('qrcode')
 
-const APP_VERSION = '0.0.6'
+const APP_VERSION = '0.0.7'
 const ROOT = __dirname
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const LOCK_PATH = path.join(os.tmpdir(), 'mhmixx-connector.lock')
@@ -386,7 +398,9 @@ function ensureChrome() {
 }
 
 // ---------------------------------------------------------------------------
-// QR Code em JANELA do navegador (v0.0.6) — nunca mais ASCII no conector.log
+// QR Code em JANELA do navegador (v0.0.6) — nunca mais ASCII no conector.log.
+// v0.0.7: a geração do PNG usa qrcode ^1.5.4 (JS puro, sem módulo nativo
+// "canvas" — o npm install não exige Visual Studio/node-gyp em momento algum).
 // ---------------------------------------------------------------------------
 
 const QR_HTML_PATH = path.join(ROOT, 'qrcode.html')
@@ -690,6 +704,75 @@ function batHeader(title: string, logName: string): string[] {
   return L
 }
 
+/**
+ * v0.0.7 — filtro de dependências NATIVAS do package.json do conector.
+ * O npm install no Windows NÃO pode exigir compilador C++/Visual Studio
+ * (node-gyp): qualquer pacote desta lista nas chaves que o npm visita
+ * (dependencies/devDependencies/optionalDependencies/peerDependencies)
+ * é recusado com erro na geração do pacote. A causa real do bug: o
+ * "qrcode@0.2.7" (2012) dependia LITERALMENTE de "canvas >= 0.4.3 <=1.0.4"
+ * e o node-gyp tentava compilar canvas numa máquina sem o toolset VC++
+ * ("gyp ERR! find VS ... missing any VC++ toolset").
+ */
+export const NATIVE_DEPENDENCY_BLOCKLIST = [
+  'canvas',
+  'node-gyp',
+  'sharp',
+  'sqlite3',
+  'better-sqlite3',
+  'bcrypt',
+  'node-sass',
+  'fsevents',
+  'deasync',
+  'libxmljs',
+  'pkcs11js',
+  'ursa',
+  'unix-dgram',
+] as const
+
+/** Seções do package.json que o npm visita durante o install. */
+const DEP_SECTIONS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+] as const
+
+/** Reconhece um hash SHA-256 guardado no banco (64 hex minúsculos). */
+function isNativePackage(name: string): boolean {
+  return (NATIVE_DEPENDENCY_BLOCKLIST as readonly string[]).includes(name)
+}
+
+/**
+ * Garante que NENHUM pacote nativo entrou no package.json embutido.
+ * Lança erro com o nome do pacote e a seção — a geração do ZIP falha
+ * ANTES de o administrador baixar um pacote que quebraria na máquina dele.
+ * Exportada para o validador (scripts/validate-connector-package.mjs) e para
+ * os testes exercitarem a MESMA guarda.
+ */
+export function assertNoNativeDependencies(pkgJson: Record<string, unknown>): void {
+  for (const section of DEP_SECTIONS) {
+    const deps = (pkgJson[section] || {}) as Record<string, string>
+    for (const [name, spec] of Object.entries(deps)) {
+      if (isNativePackage(name)) {
+        throw new Error(
+          `Dependência nativa proibida "${name}" encontrada em "${section}" do package.json do conector — o npm install passaria a exigir Visual Studio/node-gyp no Windows.`,
+        )
+      }
+      // "canvas" escondido numa especificação (ex.: "foo@npm:.../canvas").
+      if (typeof spec === 'string') {
+        for (const native of NATIVE_DEPENDENCY_BLOCKLIST) {
+          if (spec.includes(native)) {
+            throw new Error(
+              `A especificação de "${name}" em "${section}" menciona o pacote nativo "${native}" ("${spec}") — o npm install passaria a exigir Visual Studio/node-gyp no Windows.`,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
 function buildInstallBat(): string {
   const L: string[] = []
   L.push(...batHeader('MHMIXX CONNECT - Instalacao do Conector', 'instalacao.log'))
@@ -741,7 +824,7 @@ function buildInstallBat(): string {
     'for /f "tokens=1,2 delims=v." %%A in (\'node --version\') do set /a NODE_MAJOR=%%A*1000+%%B',
   )
   L.push('call :log "Node.js detectado: versao %%NODE_MAJOR%% (major x1000 + minor)."')
-  L.push('if !NODE_MAJOR! GEQ 18000 goto install_deps')
+  L.push('if !NODE_MAJOR! GEQ 18000 goto check_running')
   L.push('call :log "AVISO: Node.js antigo detectado. Recomenda-se 18 LTS ou superior."')
   L.push('echo.')
   L.push('echo [AVISO] Node.js antigo detectado. Recomenda-se a versao 18 LTS ou superior.')
@@ -750,6 +833,28 @@ function buildInstallBat(): string {
   L.push('echo.')
   L.push('echo Deseja continuar com esta versao mesmo assim? Pressione qualquer tecla para')
   L.push('echo continuar ou feche esta janela para abortar a instalacao.')
+  L.push('pause >nul')
+  L.push('')
+  // v0.0.7: npm error cleanup EPERM acontecia quando o conector (node.exe,
+  // janela do Iniciar.bat) rodava em paralelo ao npm install — o Windows
+  // bloqueia a remocao de arquivos em uso. Aviso NAO bloqueante antes de
+  // instalar (fluxo goto/rótulos, sem bloco entre parênteses).
+  L.push(':check_running')
+  L.push('call :log "Verificando se o conector esta em execucao antes de instalar..."')
+  L.push(
+    'tasklist /FI "WINDOWTITLE eq MHMIXX CONNECT - Conector WhatsApp*" 2>nul | findstr /I "node.exe" >nul 2>nul',
+  )
+  L.push('if errorlevel 1 goto install_deps')
+  L.push(
+    'call :log "AVISO: o conector parece estar em execucao. Recomenda-se fecha-lo ou rodar Parar.bat antes de instalar."',
+  )
+  L.push('echo [AVISO] O conector parece estar EM EXECUCAO neste computador.')
+  L.push('echo Instalar com o conector aberto pode falhar com erro de permissao')
+  L.push('echo ao substituir arquivos em uso. Feche a janela do conector ou rode')
+  L.push('echo Parar.bat antes de continuar.')
+  L.push('echo.')
+  L.push('echo Pressione qualquer tecla para tentar instalar mesmo assim,')
+  L.push('echo ou feche esta janela para cancelar a instalacao.')
   L.push('pause >nul')
   L.push('')
   L.push(':install_deps')
@@ -1020,7 +1125,7 @@ function buildAutoStartBat(): string {
 // ---------------------------------------------------------------------------
 
 function buildReadme(url: string): string {
-  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.6)
+  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.7)
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -1038,6 +1143,10 @@ no SQL Server nem no IIS).
 - **Node.js versão 18 ou superior** — baixe a versão LTS em https://nodejs.org/pt-br
 - Acesso à internet (HTTPS de saída — nada de portas abertas)
 - Um celular com WhatsApp para escanear o QR Code (uma única vez)
+
+> **NÃO é preciso instalar Visual Studio, compilador C++ nem "Build Tools"**:
+> todas as dependências do conector são JavaScript puro — o node-gyp não é
+> chamado em momento nenhum da instalação (a partir da v0.0.7).
 
 ## Instalação (passo a passo)
 
@@ -1172,6 +1281,9 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
     { name: 'LEIA-ME.txt', content: buildReadme(url) },
   )
 
+  // v0.0.7: NENHUMA dependência nativa pode entrar no pacote — a geração do
+  // ZIP falha ANTES de o administrador baixar algo que exigiria node-gyp.
+  assertNoNativeDependencies(JSON.parse(buildPackageJson()))
   for (const f of files) assertPackageFile(f.name, f.content)
   return files
 }
@@ -1179,7 +1291,7 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
 function buildPackageJson(): string {
   return toCrlfText(`{
   "name": "mhmixx-connector",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
   "main": "index.js",
   "scripts": {
@@ -1187,7 +1299,7 @@ function buildPackageJson(): string {
   },
   "dependencies": {
     "whatsapp-web.js": "^1.26.0",
-    "qrcode": "^0.2.7"
+    "qrcode": "^1.5.4"
   },
   "engines": {
     "node": ">=18"
