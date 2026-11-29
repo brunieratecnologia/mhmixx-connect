@@ -1,4 +1,8 @@
-// MHMIXX CONNECT v0.0.7 — Conector Local Windows (whatsapp-web.js)
+// MHMIXX CONNECT v0.0.8 — Conector Local Windows (whatsapp-web.js)
+// v0.0.8: o pacote passa a incluir AutoInicio.bat e RemoverAutoInicio.bat —
+//  inicialização automática do conector ao ligar o Windows via chave Run do
+//  registro do usuário (HKCU\Software\Microsoft\Windows\CurrentVersion\Run),
+//  apontando para o Iniciar.bat da pasta do conector — com remoção dedicada.
 // v0.0.7: o npm install do pacote FALHAVA em Windows sem Visual Studio com
 //  node-gyp ("gyp ERR! find VS ... missing any VC++ toolset") compilando o
 //  módulo nativo "canvas". Causa raiz: "qrcode": "^0.2.7" (pacote de 2012)
@@ -115,7 +119,11 @@ function assertPackageFile(name: string, content: string): void {
 function buildIndexJs(url: string): string {
   return toCrlfText(`/**
  * MHMIXX CONNECT — Conector Local Windows para WhatsApp (whatsapp-web.js)
- * v0.0.7
+ * v0.0.8
+ *
+ * v0.0.8: o pacote passa a trazer AutoInicio.bat (registra o conector para
+ *  iniciar sozinho quando o Windows ligar, via chave Run do registro do
+ *  usuário) e RemoverAutoInicio.bat (remove a entrada e confirma).
  *
  * v0.0.7: dependências 100% JavaScript puro — o Instalar.bat NÃO exige
  *  compilador C++/Visual Studio. O pacote "qrcode" subiu da v0.2.7 (2012,
@@ -161,7 +169,7 @@ const readline = require('readline')
 const { Client, LocalAuth } = require('whatsapp-web.js')
 const qrcode = require('qrcode')
 
-const APP_VERSION = '0.0.7'
+const APP_VERSION = '0.0.8'
 const ROOT = __dirname
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const LOCK_PATH = path.join(os.tmpdir(), 'mhmixx-connector.lock')
@@ -1121,11 +1129,155 @@ function buildAutoStartBat(): string {
 }
 
 // ---------------------------------------------------------------------------
+// AutoInicio.bat — inicialização automática via chave Run do registro.
+// 100% ASCII, CRLF explícito, SEM parêntese em echo e SEM bloco multilinha
+// (fluxo 100% goto/rótulos). Ao contrário do Configurar-Inicio-Automatico.bat
+// (atalho na pasta Inicializar), aqui a entrada vive em
+// HKCU\Software\Microsoft\Windows\CurrentVersion\Run e aponta direto para o
+// Iniciar.bat da pasta do conector.
+// ---------------------------------------------------------------------------
+
+function buildAutoStartRunBat(): string {
+  const L: string[] = []
+  L.push(...batHeader('MHMIXX CONNECT - AutoInicio do Conector', 'autoinicio.log'))
+  L.push('call :log "=== CONFIGURACAO DE AUTOINICIO VIA REGISTRO ==="')
+  L.push('echo ============================================================')
+  L.push('echo   MHMIXX CONNECT - Inicio automatico do conector')
+  L.push('echo ============================================================')
+  L.push('echo.')
+  L.push('echo Este script registra o conector para iniciar sozinho quando')
+  L.push('echo o Windows ligar, usando a chave Run do registro do usuario.')
+  L.push('echo.')
+  L.push('set "RUN_KEY=HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"')
+  L.push('set "RUN_VALUE=MHMIXX Conector"')
+  L.push('set "TARGET=%~dp0Iniciar.bat"')
+  L.push('if exist "node_modules" goto check_node')
+  L.push('call :log "AVISO: dependencias ainda nao instaladas. Execute Instalar.bat antes."')
+  L.push('echo [AVISO] Dependencias ainda nao instaladas. Execute o Instalar.bat primeiro,')
+  L.push('echo para que o inicio automatico funcione corretamente.')
+  L.push('echo.')
+  L.push('')
+  L.push(':check_node')
+  L.push('where node >nul 2>nul')
+  L.push('if errorlevel 1 goto node_missing')
+  L.push('goto check_node_version')
+  L.push('')
+  L.push(':node_missing')
+  L.push('call :log "ERRO: Node.js nao encontrado neste computador."')
+  L.push('echo.')
+  L.push('echo [ERRO] Node.js nao encontrado neste computador.')
+  L.push('echo Baixe a versao LTS em https://nodejs.org/pt-br e rode este script de novo.')
+  L.push('echo.')
+  L.push('echo Um registro foi gravado no arquivo autoinicio.log')
+  L.push('echo.')
+  L.push('pause')
+  L.push('exit /b 1')
+  L.push('')
+  L.push(':check_node_version')
+  L.push('set "NODE_MAJOR=0"')
+  L.push(
+    'for /f "tokens=1,2 delims=v." %%A in (\'node --version\') do set /a NODE_MAJOR=%%A*1000+%%B',
+  )
+  L.push('if !NODE_MAJOR! GEQ 18000 goto make_entry')
+  L.push('call :log "AVISO: Node.js antigo detectado. Recomenda-se 18 LTS ou superior."')
+  L.push('echo [AVISO] Node.js antigo detectado. Recomenda-se a versao 18 LTS ou superior.')
+  L.push('echo.')
+  L.push('')
+  L.push(':make_entry')
+  L.push('call :log "Criando entrada de autoinicio em %RUN_KEY%."')
+  L.push(
+    'reg add "%RUN_KEY%" /v "%RUN_VALUE%" /t REG_SZ /d "\\"%TARGET%\\"" /f >> "%LOGFILE%" 2>&1',
+  )
+  L.push('if errorlevel 1 goto reg_fail')
+  L.push('goto reg_ok')
+  L.push('')
+  L.push(':reg_fail')
+  L.push('call :log "ERRO: nao foi possivel gravar a entrada de autoinicio no registro."')
+  L.push('echo.')
+  L.push('echo [ERRO] Nao foi possivel gravar a entrada no registro.')
+  L.push('echo Detalhes tecnicos estao no arquivo autoinicio.log')
+  L.push('echo.')
+  L.push('pause')
+  L.push('exit /b 1')
+  L.push('')
+  L.push(':reg_ok')
+  L.push('call :log "Entrada de autoinicio criada com sucesso."')
+  L.push('echo.')
+  L.push('echo Inicio automatico configurado com sucesso.')
+  L.push('echo O conector vai iniciar sozinho quando o Windows ligar.')
+  L.push('echo Para remover, execute RemoverAutoInicio.bat.')
+  L.push('echo.')
+  L.push('echo Um registro foi gravado no arquivo autoinicio.log')
+  L.push('echo.')
+  L.push('pause')
+  L.push('exit /b 0')
+  L.push('')
+  // Rotina de log: escreve data/hora + texto no arquivo de log.
+  L.push(':log')
+  L.push('>> "%LOGFILE%" echo [%DATE% %TIME%] %~1')
+  L.push('exit /b 0')
+  return toCrlf(L)
+}
+
+// ---------------------------------------------------------------------------
+// RemoverAutoInicio.bat — remove a entrada da chave Run e confirma.
+// Mesmas regras dos demais .bat: ASCII puro, CRLF, goto/rótulos, pause no fim.
+// ---------------------------------------------------------------------------
+
+function buildRemoveAutoStartBat(): string {
+  const L: string[] = []
+  L.push(...batHeader('MHMIXX CONNECT - Remover AutoInicio do Conector', 'remover-autoinicio.log'))
+  L.push('call :log "=== REMOCAO DE AUTOINICIO VIA REGISTRO ==="')
+  L.push('echo ============================================================')
+  L.push('echo   Remover o inicio automatico do conector')
+  L.push('echo ============================================================')
+  L.push('echo.')
+  L.push('echo Este script remove a entrada de autoinicio do conector da')
+  L.push('echo chave Run do registro do usuario. O conector deixa de iniciar')
+  L.push('echo sozinho quando o Windows ligar.')
+  L.push('echo.')
+  L.push('set "RUN_KEY=HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"')
+  L.push('set "RUN_VALUE=MHMIXX Conector"')
+  L.push('call :log "Removendo entrada de autoinicio em %RUN_KEY%."')
+  L.push('reg delete "%RUN_KEY%" /v "%RUN_VALUE%" /f >> "%LOGFILE%" 2>&1')
+  L.push('if errorlevel 1 goto reg_missing')
+  L.push('goto reg_removed')
+  L.push('')
+  L.push(':reg_missing')
+  L.push('call :log "AVISO: entrada de autoinicio nao encontrada. Nada a remover."')
+  L.push('echo.')
+  L.push('echo [AVISO] Nao havia inicio automatico configurado. Nada foi alterado.')
+  L.push('echo.')
+  L.push('echo Um registro foi gravado no arquivo remover-autoinicio.log')
+  L.push('echo.')
+  L.push('pause')
+  L.push('exit /b 1')
+  L.push('')
+  L.push(':reg_removed')
+  L.push('call :log "Entrada de autoinicio removida com sucesso."')
+  L.push('echo.')
+  L.push('echo Inicio automatico removido com sucesso.')
+  L.push('echo O conector nao vai mais iniciar sozinho quando o Windows ligar.')
+  L.push('echo Para configurar de novo, execute AutoInicio.bat.')
+  L.push('echo.')
+  L.push('echo Um registro foi gravado no arquivo remover-autoinicio.log')
+  L.push('echo.')
+  L.push('pause')
+  L.push('exit /b 0')
+  L.push('')
+  // Rotina de log: escreve data/hora + texto no arquivo de log.
+  L.push(':log')
+  L.push('>> "%LOGFILE%" echo [%DATE% %TIME%] %~1')
+  L.push('exit /b 0')
+  return toCrlf(L)
+}
+
+// ---------------------------------------------------------------------------
 // LEIA-ME.txt — UTF-8 com CRLF (legível no Bloco de Notas do Windows)
 // ---------------------------------------------------------------------------
 
 function buildReadme(url: string): string {
-  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.7)
+  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.8)
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -1180,8 +1332,13 @@ no SQL Server nem no IIS).
 
 ## Início automático com o Windows
 
-Dê dois cliques em **Configurar-Inicio-Automatico.bat**. Isso cria um atalho na pasta
-"Inicializar" do Windows, e o conector passa a abrir sozinho quando o computador liga.
+Dê dois cliques em **AutoInicio.bat**. Isso registra o conector na chave "Run" do
+registro do usuário, e o conector passa a abrir sozinho quando o computador liga.
+Para desfazer, dê dois cliques em **RemoverAutoInicio.bat**.
+
+Alternativa equivalente: **Configurar-Inicio-Automatico.bat** cria um atalho na pasta
+"Inicializar" do Windows com o mesmo efeito. Use um dos dois — não há necessidade
+de aplicar os dois.
 
 ## Como parar o conector
 
@@ -1278,6 +1435,8 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
     { name: 'Iniciar.bat', content: buildStartBat() },
     { name: 'Parar.bat', content: buildStopBat() },
     { name: 'Configurar-Inicio-Automatico.bat', content: buildAutoStartBat() },
+    { name: 'AutoInicio.bat', content: buildAutoStartRunBat() },
+    { name: 'RemoverAutoInicio.bat', content: buildRemoveAutoStartBat() },
     { name: 'LEIA-ME.txt', content: buildReadme(url) },
   )
 
@@ -1291,7 +1450,7 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
 function buildPackageJson(): string {
   return toCrlfText(`{
   "name": "mhmixx-connector",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
   "main": "index.js",
   "scripts": {

@@ -11,7 +11,7 @@
 //     sintaxe OBRIGATÓRIA e ficam — mesma regra da guarda assertPackageFile);
 //   - cada .bat termina com pause e exit /b (nunca fecha sem mostrar o motivo);
 //   - cada .bat grava log com data/hora (rotina :log + LOGFILE);
-//   - v0.0.7: NENHUMA dependência NATIVA (canvas, sharp, sqlite3 etc.) no
+//   - v0.0.8: NENHUMA dependência NATIVA (canvas, sharp, sqlite3 etc.) no
 //     package.json embutido — o npm install no Windows NUNCA exige Visual
 //     Studio/node-gyp (o qrcode 0.2.x antigo puxava canvas via node-gyp);
 //   - config.json continua parseável como JSON.
@@ -79,16 +79,35 @@ const SERVER_URL = 'https://mhmixx.goskip.app/'
 const KEY = 'chave-de-teste-0123456789abcdef'
 const files = buildConnectorFiles(SERVER_URL, KEY)
 console.log('Pacote gerado: ' + files.map((f) => f.name).join(', '))
-if (files.length !== 7) fail('esperava 7 arquivos, veio ' + files.length)
+if (files.length !== 9) fail('esperava 9 arquivos, veio ' + files.length)
 
 // --- Valida o conteúdo ANTES do ZIP --------------------------------------------
-const BAT_NAMES = ['Instalar.bat', 'Iniciar.bat', 'Parar.bat', 'Configurar-Inicio-Automatico.bat']
+const BAT_NAMES = [
+  'Instalar.bat',
+  'Iniciar.bat',
+  'Parar.bat',
+  'Configurar-Inicio-Automatico.bat',
+  'AutoInicio.bat',
+  'RemoverAutoInicio.bat',
+]
 const LOG_BY_BAT = {
   'Instalar.bat': 'instalacao.log',
   'Iniciar.bat': 'conector.log',
   'Parar.bat': 'parar.log',
   'Configurar-Inicio-Automatico.bat': 'inicio-automatico.log',
+  'AutoInicio.bat': 'autoinicio.log',
+  'RemoverAutoInicio.bat': 'remover-autoinicio.log',
 }
+// .bat que executam o Node precisam da checagem where node + versao >= 18;
+// RemoverAutoInicio.bat só mexe no registro e não roda Node.
+const BAT_WITH_NODE = [
+  'Instalar.bat',
+  'Iniciar.bat',
+  'Configurar-Inicio-Automatico.bat',
+  'AutoInicio.bat',
+]
+const NODE_FOR_F_LINE =
+  'for /f "tokens=1,2 delims=v." %%A in (\'node --version\') do set /a NODE_MAJOR=%%A*1000+%%B'
 
 function validateContent(name, content) {
   const bareLf = content.replace(/\r\n/g, '')
@@ -249,12 +268,51 @@ for (const f of files) {
     const v = c.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
     const pkg = files.find((f) => f.name === 'package.json')
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')
-    if (v !== '0.0.7') fail(`index.js: APP_VERSION deveria ser 0.0.7, veio ${v}`)
+    if (v !== '0.0.8') fail(`index.js: APP_VERSION deveria ser 0.0.8, veio ${v}`)
     else if (!pkg || JSON.parse(pkg.content).version !== v)
       fail('index.js: package.json com versão divergente')
     else if (!readme || !readme.content.includes('v' + v))
       fail('index.js: LEIA-ME com versão divergente')
-    else ok('index.js: versão 0.0.7 coerente com package.json e LEIA-ME')
+    else ok('index.js: versão 0.0.8 coerente com package.json e LEIA-ME')
+  }
+}
+
+// v0.0.8 — AutoInicio.bat / RemoverAutoInicio.bat: chave Run do registro.
+{
+  const auto = files.find((f) => f.name === 'AutoInicio.bat')
+  const remove = files.find((f) => f.name === 'RemoverAutoInicio.bat')
+  if (!auto || !remove) {
+    if (!auto) fail('AutoInicio.bat: ausente no pacote v0.0.8')
+    if (!remove) fail('RemoverAutoInicio.bat: ausente no pacote v0.0.8')
+  } else {
+    const a = auto.content.split('\r\n')
+    const r = remove.content.split('\r\n')
+    const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
+    const RUN_VALUE = 'MHMIXX Conector'
+    // AutoInicio: reg add apontando para o Iniciar.bat da pasta.
+    for (const needle of [
+      `set "RUN_KEY=${RUN_KEY}"`,
+      `set "RUN_VALUE=${RUN_VALUE}"`,
+      'set "TARGET=%~dp0Iniciar.bat"',
+      'reg add "%RUN_KEY%" /v "%RUN_VALUE%" /t REG_SZ /d "\\"%TARGET%\\"" /f',
+      'Inicio automatico configurado com sucesso.',
+      'Para remover, execute RemoverAutoInicio.bat.',
+    ]) {
+      if (!a.some((l) => l.includes(needle)))
+        fail(`AutoInicio.bat: linha esperada ausente: "${needle}"`)
+    }
+    // RemoverAutoInicio: reg delete da mesma entrada.
+    for (const needle of [
+      `set "RUN_KEY=${RUN_KEY}"`,
+      `set "RUN_VALUE=${RUN_VALUE}"`,
+      'reg delete "%RUN_KEY%" /v "%RUN_VALUE%" /f',
+      'Inicio automatico removido com sucesso.',
+      'Para configurar de novo, execute AutoInicio.bat.',
+    ]) {
+      if (!r.some((l) => l.includes(needle)))
+        fail(`RemoverAutoInicio.bat: linha esperada ausente: "${needle}"`)
+    }
+    ok('AutoInicio.bat / RemoverAutoInicio.bat: entrada Run gravada e removida com reg add/delete')
   }
 }
 
@@ -429,10 +487,10 @@ for (const name of BAT_NAMES) {
   }
   const lines = bat.content.split('\r\n')
   const must = ['where node >nul 2>nul', 'chcp 65001 >nul']
-  if (name !== 'Parar.bat') {
-    must.push(
-      'for /f "tokens=1,2 delims=v." %%A in (\'node --version\') do set /a NODE_MAJOR=%%A*1000+%%B',
-    )
+  // RemoverAutoInicio.bat só mexe no registro — não executa Node nem precisa da
+  // checagem de versão; AutoInicio.bat roda node --version (como os demais).
+  if (name !== 'Parar.bat' && name !== 'RemoverAutoInicio.bat') {
+    must.push(NODE_FOR_F_LINE)
   }
   for (const m of must) {
     if (!lines.includes(m)) fail(`${name}: linha esperada ausente: "${m}"`)

@@ -1,4 +1,4 @@
-// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.7.
+// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.8.
 // v0.0.3: Instalar.bat baixa o Chrome do Puppeteer (npx puppeteer browsers install
 // chrome) — sem isso o conector falhava com "Could not find Chrome"; o index.js
 // tem rede de segurança (ensureChrome) e diagnóstico claro de chave (401 x ausente).
@@ -47,8 +47,14 @@ const BAT_LOG = {
   'Iniciar.bat': 'conector.log',
   'Parar.bat': 'parar.log',
   'Configurar-Inicio-Automatico.bat': 'inicio-automatico.log',
+  'AutoInicio.bat': 'autoinicio.log',
+  'RemoverAutoInicio.bat': 'remover-autoinicio.log',
 }
 const BAT_NAMES = Object.keys(BAT_LOG)
+// RemoverAutoInicio.bat só mexe no registro — não executa Node.
+const BAT_WITH_NODE = BAT_NAMES.filter((n) => n !== 'RemoverAutoInicio.bat' && n !== 'Parar.bat')
+const NODE_FOR_F_LINE =
+  'for /f "tokens=1,2 delims=v." %%A in (\'node --version\') do set /a NODE_MAJOR=%%A*1000+%%B'
 
 function batLines(name: string, content: string): string[] {
   return content.split('\r\n')
@@ -57,14 +63,16 @@ function batLines(name: string, content: string): string[] {
 describe('pacote do conector — scripts .bat', () => {
   const files = buildConnectorFiles('https://mhmixx.goskip.app/', 'chave-de-teste-0123456789abcdef')
 
-  it('gera exatamente 7 arquivos', () => {
-    expect(files).toHaveLength(7)
+  it('gera exatamente 9 arquivos (v0.0.8: + AutoInicio.bat e RemoverAutoInicio.bat)', () => {
+    expect(files).toHaveLength(9)
     expect(files.map((f) => f.name).sort()).toEqual(
       [
+        'AutoInicio.bat',
         'Configurar-Inicio-Automatico.bat',
         'Instalar.bat',
         'Iniciar.bat',
         'LEIA-ME.txt',
+        'RemoverAutoInicio.bat',
         'config.json',
         'index.js',
         'package.json',
@@ -108,17 +116,53 @@ describe('pacote do conector — scripts .bat', () => {
     expect(lines.some((l) => l.includes(`set "LOGFILE=%~dp0${BAT_LOG[name]}"`))).toBe(true)
   })
 
-  it.each(['Instalar.bat', 'Iniciar.bat'])(
+  it.each(BAT_WITH_NODE)(
     '%s: checa Node com where node + versao >= 18 e aponta nodejs.org/pt-br',
     (name) => {
       const lines = batLines(name, files.find((f) => f.name === name)!.content)
       expect(lines).toContain('where node >nul 2>nul')
-      expect(lines).toContain(
-        'for /f "tokens=1,2 delims=v." %%A in (\'node --version\') do set /a NODE_MAJOR=%%A*1000+%%B',
-      )
+      expect(lines).toContain(NODE_FOR_F_LINE)
       expect(lines.some((l) => l.includes('https://nodejs.org/pt-br'))).toBe(true)
     },
   )
+
+  it('AutoInicio.bat v0.0.8: grava entrada Run em HKCU apontando para o Iniciar.bat', () => {
+    const lines = batLines(
+      'AutoInicio.bat',
+      files.find((f) => f.name === 'AutoInicio.bat')!.content,
+    )
+    expect(lines).toContain('set "RUN_KEY=HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"')
+    expect(lines).toContain('set "RUN_VALUE=MHMIXX Conector"')
+    expect(lines).toContain('set "TARGET=%~dp0Iniciar.bat"')
+    expect(lines).toContain(
+      'reg add "%RUN_KEY%" /v "%RUN_VALUE%" /t REG_SZ /d "\\"%TARGET%\\"" /f >> "%LOGFILE%" 2>&1',
+    )
+    // Fluxo goto/rótulos, mensagem de sucesso e orientação de remoção.
+    expect(lines).toContain('goto reg_ok')
+    expect(lines).toContain(':reg_fail')
+    expect(lines).toContain('echo Inicio automatico configurado com sucesso.')
+    expect(lines).toContain('echo Para remover, execute RemoverAutoInicio.bat.')
+    expect(
+      lines.some((l) =>
+        l.includes(
+          'echo [AVISO] Dependencias ainda nao instaladas. Execute o Instalar.bat primeiro,',
+        ),
+      ),
+    ).toBe(true)
+  })
+
+  it('RemoverAutoInicio.bat v0.0.8: remove a entrada Run e confirma', () => {
+    const lines = batLines(
+      'RemoverAutoInicio.bat',
+      files.find((f) => f.name === 'RemoverAutoInicio.bat')!.content,
+    )
+    expect(lines).toContain('set "RUN_KEY=HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"')
+    expect(lines).toContain('reg delete "%RUN_KEY%" /v "%RUN_VALUE%" /f >> "%LOGFILE%" 2>&1')
+    expect(lines).toContain('goto reg_removed')
+    expect(lines).toContain(':reg_missing')
+    expect(lines).toContain('echo Inicio automatico removido com sucesso.')
+    expect(lines).toContain('echo Para configurar de novo, execute AutoInicio.bat.')
+  })
 
   it('Instalar.bat: mantem mensagens de erro conhecidas e npm install com log', () => {
     const lines = batLines('Instalar.bat', files.find((f) => f.name === 'Instalar.bat')!.content)
@@ -209,7 +253,7 @@ describe('pacote do conector — scripts .bat', () => {
     expect(index).toContain('chave de integração REJEITADA pelo servidor (HTTP 401)')
     // A chave em si NUNCA vai para o log (nem trecho dela).
     expect(index).not.toMatch(/console\.(log|warn|error)\([^)]*integration_key/)
-    expect(index).toMatch(/APP_VERSION = '0\.0\.7'/)
+    expect(index).toMatch(/APP_VERSION = '0\.0\.8'/)
   })
 
   it('index.js v0.0.6: QR Code abre como IMAGEM no navegador, nunca ASCII no log', () => {
@@ -306,7 +350,7 @@ describe('pacote do conector — scripts .bat', () => {
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')!.content
     const v = index.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
-    expect(v).toBe('0.0.7')
+    expect(v).toBe('0.0.8')
     expect(pkg.version).toBe(v)
     expect(readme).toContain('v' + v)
     // Cabeçalho impresso no log usa a constante (sem versão crava à mão).
@@ -316,7 +360,7 @@ describe('pacote do conector — scripts .bat', () => {
     expect(pkg.dependencies['qrcode-terminal']).toBeUndefined()
   })
 
-  it('package.json v0.0.7: NENHUMA dependência nativa no pacote — npm install nunca exige Visual Studio', () => {
+  it('package.json v0.0.8: NENHUMA dependência nativa no pacote — npm install nunca exige Visual Studio', () => {
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
     // Pacotes NATIVOS conhecidos (compilam via node-gyp — exigem toolset VC++).
     const NATIVE_PKGS = [

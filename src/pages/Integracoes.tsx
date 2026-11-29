@@ -3,6 +3,8 @@ import pb from '@/lib/pocketbase/client'
 import { logAudit } from '@/lib/audit'
 import { useConnectorStatus } from '@/hooks/useConnectorStatus'
 import { buildConnectorFiles, isStoredHash } from '@/lib/connectorPackage'
+import { loadStoredKey, saveStoredKey, clearStoredKey } from '@/lib/connectorKeyStore'
+import { sha256Hex } from '@/lib/sha256'
 import { createZip, downloadZip } from '@/lib/zip'
 import { formatPhoneDisplay } from '@/lib/phone'
 import { Button } from '@/components/ui/button'
@@ -120,9 +122,13 @@ export default function Integracoes() {
   // Chave de integração (exibida uma única vez após gerar)
   const [newKey, setNewKey] = useState<string | null>(null)
   // Chave em TEXTO PURO desta sessão, usada para embutir no config.json do ZIP.
-  // O backend guarda apenas o hash: a chave pura NUNCA pode ser recuperada depois,
-  // por isso o pacote só sai configurado se a chave foi gerada nesta sessão.
+  // O backend guarda apenas o hash: a chave pura NUNCA pode ser recuperada depois.
+  // Ela é gravada no localStorage do navegador na geração (connectorKeyStore) e
+  // recarregada daqui — relogar NÃO perde mais a chave, o download nunca sai
+  // "(sem chave)" se o admin baixou/gerou nesta máquina.
   const [packageKey, setPackageKey] = useState<string | null>(null)
+  // Chave pura recuperada do localStorage (diferente da da sessão => divergência).
+  const [storedKey, setStoredKey] = useState<string | null>(null)
   const [showKey, setShowKey] = useState(false)
   const [keyBusy, setKeyBusy] = useState(false)
   const [revokeOpen, setRevokeOpen] = useState(false)
@@ -150,6 +156,48 @@ export default function Integracoes() {
 
   const hasKey = Boolean(data?.integration_key)
 
+  // Verificação REAL de divergência: sha256(chave salva no localStorage) tem de
+  // ser IGUAL ao hash ativo do backend. O backend guarda $security.sha256(raw),
+  // o algoritmo aqui é o mesmo. Se o hash calculado divergir, a chave salva
+  // já foi revogada/trocada em outro lugar — o download é bloqueado com aviso
+  // para gerar nova chave.
+  const [savedKeyMatchesServer, setSavedKeyMatchesServer] = useState<boolean | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    const saved = loadStoredKey()
+    setStoredKey(saved)
+    if (!saved) {
+      setSavedKeyMatchesServer(null)
+      return
+    }
+    const activeHash = data?.integration_key
+    if (!activeHash) {
+      setSavedKeyMatchesServer(null)
+      return
+    }
+    if (saved === activeHash || isStoredHash(saved)) {
+      // Estado dessincronizado (valor salvo É um hash): tratar como divergente.
+      setSavedKeyMatchesServer(false)
+      return
+    }
+    sha256Hex(saved)
+      .then((hash) => {
+        if (!cancelled) setSavedKeyMatchesServer(hash === activeHash)
+      })
+      .catch(() => {
+        if (!cancelled) setSavedKeyMatchesServer(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [data?.integration_key])
+
+  // Divergência: chave salva localmente NÃO corresponde ao hash ativo.
+  const keyMismatch = Boolean(hasKey && storedKey && savedKeyMatchesServer === false && !packageKey)
+  // Chave pronta para embutir no pacote: a da sessão OU a salva que confere
+  // com o hash do servidor.
+  const effectiveKey = packageKey ?? (savedKeyMatchesServer ? storedKey : null)
+  const keySourceIsSession = Boolean(packageKey)
   useEffect(() => {
     if (!testOpen) return
     let cancelled = false
@@ -204,22 +252,14 @@ export default function Integracoes() {
       // (o painel nunca recebe a chave pura de volta). Embutir o hash no
       // config.json fazia o conector enviar o hash no header X-Integration-Key e
       // o servidor comparar sha256(hash) com o hash guardado — heartbeat sempre
-      // 401 ("Chave de integração inválida"). O pacote agora leva a chave PURA
-      // retornada pelo endpoint /key no momento da geração.
-      if (hasKey && !packageKey) {
-        setDownloadBusy(false)
-        setDownloadMsg({
-          ok: false,
-          text:
-            'A chave ativa não pode ser embutida no pacote (o backend guarda apenas o hash, ' +
-            'a chave pura nunca é exibida de novo). Gere uma nova chave e baixe o pacote em seguida.',
-        })
-        return
-      }
+      // 401 ("Chave de integração inválida"). O pacote leva a chave PURA: primeiro
+      // a da sessão (gerada agora); sem ela, a chave salva no localStorage que
+      // confere com o hash ativo (WebCrypto) — o relogin não perde mais a chave.
+      let candidate = packageKey ?? (savedKeyMatchesServer ? storedKey : null)
       // Blindagem final: se o valor da sessão for, por qualquer motivo, o MESMO
       // hash guardado no banco (ex.: estado dessincronizado após reload), o
       // config.json NÃO sai — embutir o hash faz o heartbeat falhar com 401.
-      if (packageKey && (packageKey === data?.integration_key || isStoredHash(packageKey))) {
+      if (candidate && (candidate === data?.integration_key || isStoredHash(candidate))) {
         setDownloadBusy(false)
         setDownloadMsg({
           ok: false,
@@ -229,13 +269,26 @@ export default function Integracoes() {
         })
         return
       }
+      if (hasKey && !candidate && storedKey && savedKeyMatchesServer === false) {
+        // Chave salva localmente diverge do hash ativo (revogada/trocada alhures).
+        setDownloadBusy(false)
+        setDownloadMsg({
+          ok: false,
+          text:
+            'A chave salva neste navegador não corresponde mais à chave ativa do servidor ' +
+            '(provavelmente foi revogada ou trocada). Gere uma nova chave e baixe o pacote em seguida.',
+        })
+        return
+      }
       const serverUrl = pb.baseUrl
-      const files = buildConnectorFiles(serverUrl, packageKey ?? undefined)
+      const files = buildConnectorFiles(serverUrl, candidate ?? undefined)
       const blob = await createZip(files)
       downloadZip(blob, 'mhmixx-conector-whatsapp.zip')
       setDownloadMsg({
         ok: true,
-        text: 'Pacote do conector gerado! Verifique a pasta de downloads do navegador (mhmixx-conector-whatsapp.zip).',
+        text: candidate
+          ? 'Pacote do conector gerado com a chave embutida no config.json! Verifique a pasta de downloads do navegador (mhmixx-conector-whatsapp.zip).'
+          : 'Pacote do conector gerado SEM chave de integração. Verifique a pasta de downloads do navegador (mhmixx-conector-whatsapp.zip).',
       })
       logAudit('download_connector', 'integrations_config', data?.id || '', {
         files: files.map((f) => f.name),
@@ -271,6 +324,12 @@ export default function Integracoes() {
       if (!raw) throw new Error('O servidor não retornou a chave de integração.')
       setNewKey(raw)
       setPackageKey(raw)
+      // A chave pura é persistida no localStorage DESTE navegador: relogar não
+      // perde mais a chave — o download volta a sair com config.json mesmo
+      // depois de sair e voltar (bug "(sem chave)").
+      saveStoredKey(raw)
+      setStoredKey(raw)
+      setSavedKeyMatchesServer(true)
       setShowKey(true)
       setKeyMsg({
         ok: true,
@@ -301,6 +360,10 @@ export default function Integracoes() {
       setNewKey(null)
       // A chave desta sessão deixa de valer: o pacote não pode mais sair com ela.
       setPackageKey(null)
+      // Limpa também a chave salva no localStorage (revogada não serve para nada).
+      clearStoredKey()
+      setStoredKey(null)
+      setSavedKeyMatchesServer(null)
       setKeyMsg({
         ok: true,
         text: 'Chave de integração revogada. O conector local deixará de autenticar.',
@@ -623,13 +686,24 @@ export default function Integracoes() {
                 </div>
                 <p className="text-xs text-[#302338]/70">
                   Baixe o ZIP com o conector pronto para Windows (index.js + scripts .bat +
-                  LEIA-ME).
+                  LEIA-ME). Versão do pacote: <strong>v0.0.8</strong>.
                   {hasKey
-                    ? packageKey
+                    ? effectiveKey
                       ? ' A chave de integração ativa já vai embutida no pacote (config.json) — não é preciso editar nada.'
-                      : ' A chave ativa foi gerada em outra sessão e não pode ser recuperada (o backend guarda apenas o hash). Gere uma nova chave e baixe o pacote em seguida para que ele saia configurado.'
+                      : ' A chave ativa foi gerada em outra sessão/máquina e não está disponível aqui. Gere uma nova chave e baixe o pacote em seguida para que ele saia configurado.'
                     : ' Gere a chave de integração antes de baixar, para que o pacote já saia configurado.'}
                 </p>
+                {keyMismatch && (
+                  <p
+                    role="alert"
+                    className="text-[11px] p-2.5 rounded-lg border bg-amber-50 text-amber-800 border-amber-200"
+                  >
+                    <strong>Aviso de divergência:</strong> a chave salva neste navegador não
+                    corresponde à chave ativa do servidor (provavelmente revogada ou trocada em
+                    outro lugar). O download sairia sem chave — gere uma nova chave na tela ao lado
+                    antes de baixar.
+                  </p>
+                )}
                 <Button
                   type="button"
                   size="sm"
@@ -642,7 +716,9 @@ export default function Integracoes() {
                   ) : (
                     <Download className="size-3.5 mr-1.5" />
                   )}
-                  {hasKey && !packageKey ? 'Baixar conector (sem chave)' : 'Baixar conector (.zip)'}
+                  {hasKey && !effectiveKey
+                    ? 'Baixar conector (sem chave)'
+                    : 'Baixar conector (.zip)'}
                 </Button>
                 {downloadMsg && (
                   <p
