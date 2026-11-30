@@ -1,4 +1,11 @@
-// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.9.
+// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.10.
+// v0.0.10: a chave de integração viaja em TRÊS vias em TODA chamada ao
+// servidor — header X-Integration-Key (como antes), query string
+// integration_key (GET) e campo integration_key do corpo JSON (POST). O
+// servidor registrava 401 "chave ausente" mesmo com o conector carregando a
+// chave de 64 caracteres do config.json: forte indício de que algo no trajeto
+// até o Skip Cloud remove o header personalizado — com a chave também no
+// corpo/URL, a autenticação deixa de depender dele.
 // v0.0.9: o Iniciar.bat encerra automaticamente QUALQUER conector antigo em
 // execução antes de subir o node novo (PowerShell matando todo node.exe cuja
 // linha de comando contenha o caminho do conector terminando em index.js, além
@@ -262,7 +269,38 @@ describe('pacote do conector — scripts .bat', () => {
     expect(index).toContain('chave de integração REJEITADA pelo servidor (HTTP 401)')
     // A chave em si NUNCA vai para o log (nem trecho dela).
     expect(index).not.toMatch(/console\.(log|warn|error)\([^)]*integration_key/)
-    expect(index).toMatch(/APP_VERSION = '0\.0\.9'/)
+    expect(index).toMatch(/APP_VERSION = '0\.0\.10'/)
+  })
+
+  it('index.js v0.0.10: a chave viaja em TRÊS vias — header, query (GET) e corpo (POST)', () => {
+    const index = files.find((f) => f.name === 'index.js')!.content
+    const cfg = JSON.parse(files.find((f) => f.name === 'config.json')!.content)
+    // Via 1 — header, mantido por redundância.
+    expect(index).toContain("'X-Integration-Key': key")
+    // A chave vem do config.json exatamente como antes (não é outro valor).
+    expect(index).toContain('cfgHolder.value.integration_key')
+    // Via 2 — GET leva integration_key=<chave URL-encoded> na query string.
+    expect(index).toContain("integration_key=' + encodeURIComponent(key)")
+    // Via 3 — POST mescla integration_key no corpo JSON (Object.assign: os
+    // campos do chamador prevalecem, a chave nunca sobrescreve payload).
+    expect(index).toContain('Object.assign({}, opts.body || {}, { integration_key: key })')
+    // Estrutura da api(): GET acrescenta na query e NÃO envia body; POST manda
+    // o corpo mesclado. O header continua indo em qualquer método.
+    expect(index).toContain("const method = opts.method || 'GET'")
+    const idxMethod = index.indexOf("const method = opts.method || 'GET'")
+    const idxQuery = index.indexOf("integration_key=' + encodeURIComponent(key)")
+    const idxBodyMerge = index.indexOf(
+      'Object.assign({}, opts.body || {}, { integration_key: key })',
+    )
+    const idxFetch = index.indexOf('await fetch(')
+    expect(idxMethod).toBeGreaterThan(-1)
+    expect(idxQuery).toBeGreaterThan(idxMethod)
+    expect(idxBodyMerge).toBeGreaterThan(idxQuery)
+    expect(idxFetch).toBeGreaterThan(idxBodyMerge)
+    // Guarda de chave ausente continua ANTES de qualquer fetch (v0.0.6).
+    const idxGuard = index.indexOf('Chave de integração ausente no config.json')
+    expect(idxGuard).toBeGreaterThan(-1)
+    expect(idxGuard).toBeLessThan(idxFetch)
   })
 
   it('index.js v0.0.6: QR Code abre como IMAGEM no navegador, nunca ASCII no log', () => {
@@ -359,7 +397,7 @@ describe('pacote do conector — scripts .bat', () => {
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')!.content
     const v = index.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
-    expect(v).toBe('0.0.9')
+    expect(v).toBe('0.0.10')
     expect(pkg.version).toBe(v)
     expect(readme).toContain('v' + v)
     // Cabeçalho impresso no log usa a constante (sem versão crava à mão).

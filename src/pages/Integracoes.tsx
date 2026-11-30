@@ -686,7 +686,7 @@ export default function Integracoes() {
                 </div>
                 <p className="text-xs text-[#302338]/70">
                   Baixe o ZIP com o conector pronto para Windows (index.js + scripts .bat +
-                  LEIA-ME). Versão do pacote: <strong>v0.0.9</strong>.
+                  LEIA-ME). Versão do pacote: <strong>v0.0.10</strong>.
                   {hasKey
                     ? effectiveKey
                       ? ' A chave de integração ativa já vai embutida no pacote (config.json) — não é preciso editar nada.'

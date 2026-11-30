@@ -11,6 +11,8 @@
 //     sintaxe OBRIGATÓRIA e ficam — mesma regra da guarda assertPackageFile);
 //   - cada .bat termina com pause e exit /b (nunca fecha sem mostrar o motivo);
 //   - cada .bat grava log com data/hora (rotina :log + LOGFILE);
+//   - v0.0.10: index.js manda a chave em TRÊS vias (header X-Integration-Key,
+//     query integration_key no GET, campo integration_key no corpo do POST);
 //   - v0.0.8: NENHUMA dependência NATIVA (canvas, sharp, sqlite3 etc.) no
 //     package.json embutido — o npm install no Windows NUNCA exige Visual
 //     Studio/node-gyp (o qrcode 0.2.x antigo puxava canvas via node-gyp);
@@ -268,12 +270,68 @@ for (const f of files) {
     const v = c.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
     const pkg = files.find((f) => f.name === 'package.json')
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')
-    if (v !== '0.0.9') fail(`index.js: APP_VERSION deveria ser 0.0.9, veio ${v}`)
+    if (v !== '0.0.10') fail(`index.js: APP_VERSION deveria ser 0.0.10, veio ${v}`)
     else if (!pkg || JSON.parse(pkg.content).version !== v)
       fail('index.js: package.json com versão divergente')
     else if (!readme || !readme.content.includes('v' + v))
       fail('index.js: LEIA-ME com versão divergente')
-    else ok('index.js: versão 0.0.9 coerente com package.json e LEIA-ME')
+    else ok('index.js: versão 0.0.10 coerente com package.json e LEIA-ME')
+  }
+}
+
+// v0.0.10 — a chave de integração viaja em TRÊS vias em TODA chamada: header
+// X-Integration-Key (mantido por redundância), query string integration_key no
+// GET e campo integration_key no corpo JSON do POST. Motivo: o servidor
+// registrava 401 "chave ausente" mesmo com o conector carregando a chave de 64
+// caracteres do config.json — algo no trajeto até o Skip Cloud remove o header
+// personalizado; com a chave também no corpo/URL a autenticação não depende
+// mais dele.
+{
+  const idx = files.find((f) => f.name === 'index.js')
+  if (!idx) {
+    fail('index.js: ausente no pacote')
+  } else {
+    const c = idx.content
+    // Via 1 — header, mantido.
+    if (!c.includes("'X-Integration-Key': key"))
+      fail('index.js: header X-Integration-Key não é enviado da variável guardada')
+    // A chave vem do config.json exatamente como antes.
+    if (!c.includes('cfgHolder.value.integration_key'))
+      fail('index.js: chave não vem do campo integration_key do config.json')
+    // Via 2 — GET acrescenta integration_key=<chave URL-encoded> na query.
+    if (!c.includes("integration_key=' + encodeURIComponent(key)"))
+      fail('index.js: GET sem integration_key na query string (via sem header ausente)')
+    // Via 3 — POST mescla integration_key no corpo JSON (Object.assign: os
+    // campos do chamador prevalecem; a chave nunca sobrescreve o payload).
+    if (!c.includes('Object.assign({}, opts.body || {}, { integration_key: key })'))
+      fail('index.js: POST sem integration_key mesclado no corpo JSON (via sem header ausente)')
+    // Estrutura: GET não envia body; POST manda o corpo mesclado; header em
+    // qualquer método; guarda de chave ausente antes do fetch.
+    const idxMethod = c.indexOf("const method = opts.method || 'GET'")
+    const idxQuery = c.indexOf("integration_key=' + encodeURIComponent(key)")
+    const idxBodyMerge = c.indexOf('Object.assign({}, opts.body || {}, { integration_key: key })')
+    const idxGuard = c.indexOf('Chave de integração ausente no config.json')
+    const idxFetch = c.indexOf('await fetch(')
+    if (
+      idxMethod === -1 ||
+      idxQuery === -1 ||
+      idxBodyMerge === -1 ||
+      idxGuard === -1 ||
+      idxFetch === -1
+    )
+      fail('index.js: estrutura da api() incompleta (method/query/body/guarda/fetch)')
+    else if (
+      !(
+        idxGuard < idxMethod &&
+        idxMethod < idxQuery &&
+        idxQuery < idxBodyMerge &&
+        idxBodyMerge < idxFetch
+      )
+    )
+      fail(
+        'index.js: ordem da api() incorreta (esperava guarda → method → query GET → body POST → fetch)',
+      )
+    else ok('index.js: chave enviada em três vias (header + query no GET + corpo no POST)')
   }
 }
 

@@ -1,4 +1,11 @@
-// MHMIXX CONNECT v0.0.9 — Conector Local Windows (whatsapp-web.js)
+// MHMIXX CONNECT v0.0.10 — Conector Local Windows (whatsapp-web.js)
+// v0.0.10: a chave de integração passa a viajar em TRÊS vias simultâneas em
+//  TODA chamada ao servidor — header X-Integration-Key (como antes), query
+//  string integration_key (GET) e campo integration_key do corpo JSON (POST).
+//  Motivo: o log do servidor registrava 401 "chave ausente" mesmo com o
+//  conector carregando a chave de 64 caracteres do config.json — forte indício
+//  de que algo no trajeto até o Skip Cloud remove o header personalizado; com
+//  a chave também no corpo/URL, a autenticação não depende mais do header.
 // v0.0.9: Iniciar.bat encerra qualquer conector antigo em execução antes de
 //  subir o novo (PowerShell matando todo node.exe cuja linha de comando
 //  contenha "<pasta do conector>...\index.js") — o processo FANTASMA de versões
@@ -126,7 +133,14 @@ function assertPackageFile(name: string, content: string): void {
 function buildIndexJs(url: string): string {
   return toCrlfText(`/**
  * MHMIXX CONNECT — Conector Local Windows para WhatsApp (whatsapp-web.js)
- * v0.0.9
+ * v0.0.10
+ *
+ * v0.0.10: a chave de integração vai em TRÊS vias em TODA chamada — header
+ *  X-Integration-Key, query string "integration_key" (GET) e campo
+ *  "integration_key" do corpo JSON (POST). O servidor registrava 401 "chave
+ *  ausente" mesmo com a chave carregada do config.json: algo no trajeto até
+ *  a nuvem remove o header personalizado — com a chave também no corpo/URL a
+ *  autenticação deixa de depender dele (redundância de propósito).
  *
  * v0.0.9: o Iniciar.bat encerra qualquer conector antigo em execução antes
  *  de subir o novo (PowerShell: todo node.exe cuja linha de comando contenha
@@ -182,7 +196,7 @@ const readline = require('readline')
 const { Client, LocalAuth } = require('whatsapp-web.js')
 const qrcode = require('qrcode')
 
-const APP_VERSION = '0.0.9'
+const APP_VERSION = '0.0.10'
 const ROOT = __dirname
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const LOCK_PATH = path.join(os.tmpdir(), 'mhmixx-connector.lock')
@@ -265,19 +279,35 @@ async function api(path, opts = {}) {
   // v0.0.6: a chave vai SEMPRE no header — se estiver ausente/vazia no
   // config.json, a chamada falha LOCALMENTE com o motivo exato em vez de
   // viajar sem o header e virar um 401 genérico no servidor.
+  // v0.0.10: a chave passa a ir TAMBÉM na query string (GET) e no corpo JSON
+  // (POST). O servidor registrava 401 "chave ausente" mesmo com a chave
+  // carregada do config.json — sinal de que o header personalizado
+  // X-Integration-Key é removido no trajeto até a nuvem. Com a chave também
+  // no corpo/URL, a autenticação deixa de depender do header.
   const key = String((cfgHolder.value && cfgHolder.value.integration_key) || '')
   if (!key) {
     const err = new Error('Chave de integração ausente no config.json — a chamada nem foi feita ao servidor.')
     err.status = 0
     throw err
   }
-  const res = await fetch(cfgHolder.value.server_url.replace(/\\/+$/, '') + path, {
-    method: opts.method || 'GET',
+  const base = cfgHolder.value.server_url.replace(/\\/+$/, '')
+  const method = opts.method || 'GET'
+  let target = base + path
+  let body = undefined
+  if (method === 'GET') {
+    // Chave na query string (URL-encoded) — segunda via, além do header.
+    target = base + path + (path.indexOf('?') >= 0 ? '&' : '?') + 'integration_key=' + encodeURIComponent(key)
+  } else {
+    // Chave mesclada no corpo JSON — terceira via, além do header.
+    body = JSON.stringify(Object.assign({}, opts.body || {}, { integration_key: key }))
+  }
+  const res = await fetch(target, {
+    method: method,
     headers: {
       'Content-Type': 'application/json',
       'X-Integration-Key': key,
     },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    body: body,
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
@@ -1335,7 +1365,7 @@ function buildRemoveAutoStartBat(): string {
 // ---------------------------------------------------------------------------
 
 function buildReadme(url: string): string {
-  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.9)
+  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.10)
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -1434,6 +1464,9 @@ A partir da v0.0.9, **feche e abra o Iniciar.bat**: ele encerra automaticamente 
 conector antigo que tenha ficado rodando em segundo plano (versões antigas enviavam a
 chave de um jeito que o servidor rejeita — a v0.0.6 em diante envia sempre no header
 X-Integration-Key, e o servidor agora também aceita a chave pelo corpo ou pela URL).
+A partir da v0.0.10, **a chave viaja nas três vias ao mesmo tempo** (header, URL e
+corpo): mesmo se o header X-Integration-Key for removido no caminho até a internet,
+o servidor continua autenticando o conector pelo corpo/URL.
 Se ainda assim aparecer 401, baixe o pacote novamente na tela Integrações — a chave
 pura vem embutida no config.json — e rode Instalar.bat, depois Iniciar.bat.
 
@@ -1516,7 +1549,7 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
 function buildPackageJson(): string {
   return toCrlfText(`{
   "name": "mhmixx-connector",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
   "main": "index.js",
   "scripts": {
