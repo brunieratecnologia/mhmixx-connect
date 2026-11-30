@@ -25,6 +25,7 @@ import pb from '@/lib/pocketbase/client'
 import type { ConnectUser } from '@/contexts/AuthContext'
 
 const REFRESH_INTERVAL_MS = 12 * 60 * 60 * 1000 // 12 horas
+const MIN_INTERVAL_BETWEEN_REFRESH_MS = 60 * 1000 // mínimo 1 min entre refreshes
 
 /** Sessão válida no authStore? (token presente e ainda não expirado localmente) */
 export function hasLocalSession(): boolean {
@@ -48,13 +49,18 @@ export async function refreshSession(): Promise<
     return { status: 'ok', user: auth.record as ConnectUser }
   } catch (e) {
     const status = (e as { status?: number })?.status
-    // 400/401/403: o servidor recusou o token — a sessão realmente acabou.
-    if (status === 400 || status === 401 || status === 403) {
+    // 400/401: o servidor recusou o token — a sessão realmente acabou.
+    // 403 NÃO limpa: um 403 isolado (regra de coleção, instabilidade momentânea
+    // do backend) não prova que o token é inválido, e derrubar o usuário por
+    // isso era uma das causas de "caiu para /login de novo". Só 401/400 recusam
+    // o token em si (PocketBase devolve 401 para token expirado/inválido no
+    // auth-refresh).
+    if (status === 400 || status === 401) {
       pb.authStore.clear()
       return { status: 'expired' }
     }
-    // Falha de rede/DNS/timeout: NÃO limpar a sessão — o usuário tenta de novo
-    // quando a conexão voltar.
+    // Falha de rede/DNS/timeout/5xx/403: NÃO limpar a sessão — o usuário tenta
+    // de novo quando a conexão voltar (keepalive/visibilidade renovam).
     return { status: 'offline' }
   }
 }
@@ -66,19 +72,68 @@ export async function refreshSession(): Promise<
  */
 export function startSessionKeepalive(onExpire: () => void): () => void {
   let stopped = false
+  // Marca a hora do último refresh CONCLUÍDO, para o tick/visibilidade não
+  // dispararem dois authRefresh concorrentes (o segundo invalida o token do
+  // primeiro — com duas abas, era um caminho para derrubar a sessão).
+  let lastRefreshAt = 0
+  let inFlight = false
   const tick = async () => {
-    if (stopped || !pb.authStore.isValid) return
-    const res = await refreshSession()
-    if (res.status === 'expired') onExpire()
+    if (stopped || inFlight || !pb.authStore.isValid) return
+    inFlight = true
+    try {
+      const res = await refreshSession()
+      if (res.status === 'expired') onExpire()
+    } finally {
+      lastRefreshAt = Date.now()
+      inFlight = false
+      // Reagenda a renovação proativa com base no NOVO "exp" do token.
+      checkExpiry()
+    }
   }
   const interval = window.setInterval(tick, REFRESH_INTERVAL_MS)
+  const expiryTimer: { current: number | null } = { current: null }
+  // Além do refresh periódico, renova de forma PROATIVA quando o token
+  // localmente conhecido está perto de vencer (aba aberta por dias): o PocketBase
+  // guarda "exp" no record após authRefresh. Sem isso, uma aba esquecida só
+  // percebia a expiração quando alguma requisição já tinha falhado com 401.
+  const checkExpiry = () => {
+    if (stopped || !pb.authStore.isValid) return
+    const exp = (pb.authStore.record as { exp?: number } | undefined)?.exp
+    if (!exp) return
+    const msLeft = exp * 1000 - Date.now()
+    if (expiryTimer.current) window.clearTimeout(expiryTimer.current)
+    if (msLeft <= 0) {
+      // Expirou de verdade: valida com o servidor (o servidor decide).
+      void tick()
+    } else {
+      // Vence antes do próximo tick de 12 h: agenda renovação 5 min antes.
+      const maxDelay = Math.min(msLeft, REFRESH_INTERVAL_MS)
+      const delay = Math.max(Math.min(maxDelay - 5 * 60 * 1000, maxDelay), 0)
+      expiryTimer.current = window.setTimeout(() => {
+        expiryTimer.current = null
+        if (!stopped && pb.authStore.isValid) void tick()
+      }, delay)
+    }
+  }
+  checkExpiry()
   const onVisible = () => {
-    if (document.visibilityState === 'visible') void tick()
+    if (document.visibilityState === 'visible') {
+      // Evita dois refreshes concorrentes ao voltar para a aba logo após um tick.
+      if (Date.now() - lastRefreshAt > MIN_INTERVAL_BETWEEN_REFRESH_MS) void tick()
+    }
   }
   document.addEventListener('visibilitychange', onVisible)
+  // Troca de token (login em qualquer aba, authRefresh concluído): reagenda a
+  // renovação proativa para o novo "exp" — cobre o login feito DEPOIS do mount
+  // do provider, que de outro modo só seria renovado no próximo tick de 12 h.
+  const unsubStoreChange = pb.authStore.onChange(() => {
+    if (!stopped) checkExpiry()
+  })
   return () => {
     stopped = true
     window.clearInterval(interval)
+    if (expiryTimer.current) window.clearTimeout(expiryTimer.current)
     document.removeEventListener('visibilitychange', onVisible)
+    unsubStoreChange()
   }
 }

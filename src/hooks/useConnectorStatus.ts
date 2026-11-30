@@ -75,21 +75,23 @@ export function useConnectorStatus() {
   })
   const [loading, setLoading] = useState(true)
 
-  const fetchStatus = useCallback(async () => {
+  const fetchStatus = useCallback(async (): Promise<boolean> => {
     try {
       const rec = await pb
         .collection('integrations_config')
         .getFirstListItem<ConnectorStatusData>('key = "main"')
       setData(rec)
+      return true
     } catch (e) {
       console.error('Erro ao buscar configuração do conector:', e)
       setData(null)
+      return false
     } finally {
       setLoading(false)
     }
   }, [])
 
-  const fetchQueue = useCallback(async () => {
+  const fetchQueue = useCallback(async (): Promise<boolean> => {
     try {
       const pending = await pb.collection('queue_items').getList(1, 1, {
         filter: 'status = "programado"',
@@ -105,12 +107,14 @@ export function useConnectorStatus() {
         nextScheduledAt: pending.items[0]?.scheduled_at || '',
         nextRecipientName: pending.items[0]?.recipient_name || '',
       })
+      return true
     } catch (e) {
       console.error('Erro ao buscar resumo da fila:', e)
+      return false
     }
   }, [])
 
-  const fetchCounts = useCallback(async () => {
+  const fetchCounts = useCallback(async (): Promise<boolean> => {
     try {
       const all = await pb.collection('queue_items').getFullList({
         fields: 'id,status',
@@ -129,18 +133,31 @@ export function useConnectorStatus() {
         if (it.status && it.status in c) c[it.status as keyof QueueCounts]++
       }
       setCounts(c)
+      return true
     } catch (e) {
       console.error('Erro ao contar itens da fila:', e)
+      return false
     }
   }, [])
 
-  const refresh = useCallback(async () => {
-    await Promise.all([fetchStatus(), fetchQueue(), fetchCounts()])
+  // Busca os dados; devolve true somente se TODAS as consultas responderam.
+  // A atualização manual (botão Atualizar status) tem estado de "busy" próprio:
+  // enquanto roda, o botão fica desabilitado e com o ícone girando — feedback
+  // de que o clique funcionou.
+  const [refreshing, setRefreshing] = useState(false)
+  const refresh = useCallback(async (): Promise<boolean> => {
+    setRefreshing(true)
+    try {
+      const results = await Promise.all([fetchStatus(), fetchQueue(), fetchCounts()])
+      return results.every(Boolean)
+    } finally {
+      setRefreshing(false)
+    }
   }, [fetchStatus, fetchQueue, fetchCounts])
 
   useEffect(() => {
-    refresh()
+    void refresh()
   }, [refresh])
 
-  return { data, queue, counts, loading, refresh }
+  return { data, queue, counts, loading, refreshing, refresh }
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import pb from '@/lib/pocketbase/client'
 import { logAudit } from '@/lib/audit'
 import { useConnectorStatus } from '@/hooks/useConnectorStatus'
@@ -53,6 +53,7 @@ import {
   Loader2,
   Info,
   Lock,
+  Check,
 } from 'lucide-react'
 
 function fmtDateTime(value?: string | null) {
@@ -118,7 +119,7 @@ function StatCard({
 }
 
 export default function Integracoes() {
-  const { data, queue, counts, loading, refresh } = useConnectorStatus()
+  const { data, queue, counts, loading, refreshing, refresh } = useConnectorStatus()
   const { unitId: authUnitId, profile } = useAuth()
 
   // Chave de integração (exibida uma única vez após gerar)
@@ -161,6 +162,10 @@ export default function Integracoes() {
   const [contactsLoading, setContactsLoading] = useState(false)
   const [contactsError, setContactsError] = useState<string | null>(null)
   const [contactsRetry, setContactsRetry] = useState(0)
+  // "Atualizado!" temporário do botão Atualizar status (feedback de conclusão).
+  const [refreshDone, setRefreshDone] = useState(false)
+  const [refreshFailed, setRefreshFailed] = useState(false)
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const hasKey = Boolean(data?.integration_key)
 
@@ -206,22 +211,29 @@ export default function Integracoes() {
   // com o hash do servidor.
   const effectiveKey = packageKey ?? (savedKeyMatchesServer ? storedKey : null)
   const keySourceIsSession = Boolean(packageKey)
-  useEffect(() => {
-    if (!testOpen) return
-    let cancelled = false
-    setContactsLoading(true)
-    setContactsError(null)
-    // Filtro de unidade do perfil: gestor de unidade só vê os contatos da sua
-    // unidade; administrador geral vê todos. O modal nunca assume mais do que a
-    // regra da coleção (contacts.list = autenticado) devolve.
-    const filter =
-      profile === 'gestor_unidade' && authUnitId
-        ? pb.filter('active = true && unit = {:unitId}', { unitId: authUnitId })
-        : pb.filter('active = true')
-    pb.collection('contacts')
-      .getFullList({ filter, sort: 'name', fields: 'id,name,phone' })
-      .then((recs) => {
-        if (cancelled) return
+  // Carrega a lista de contatos do modal. A chamada é tolerante a aborto
+  // (getFullList usa AutoRefresh com AbortController; um descarte de render não
+  // é erro e não pode aparecer como falha) e mostra o motivo REAL da falha —
+  // "Verifique sua conexão" só aparece quando a requisição de fato não
+  // respondeu, não para qualquer exceção do caminho.
+  const loadTestContacts = useCallback(
+    async (signal?: AbortSignal) => {
+      setContactsLoading(true)
+      setContactsError(null)
+      // Filtro de unidade do perfil: gestor de unidade só vê os contatos da sua
+      // unidade; administrador geral vê todos. O modal nunca assume mais do que
+      // a regra da coleção (contacts.list = autenticado) devolve.
+      const filter =
+        profile === 'gestor_unidade' && authUnitId
+          ? pb.filter('active = true && unit = {:unitId}', { unitId: authUnitId })
+          : pb.filter('active = true')
+      try {
+        const recs = await pb.collection('contacts').getFullList({
+          filter,
+          sort: 'name',
+          fields: 'id,name,phone',
+          signal,
+        })
         setContacts(
           recs.map((r) => ({
             id: r.id,
@@ -230,23 +242,61 @@ export default function Integracoes() {
           })),
         )
         setContactsLoading(false)
-      })
-      .catch((e) => {
-        if (cancelled) return
+      } catch (e) {
+        // Aborto (fechar o modal, re-render, nova tentativa): estado neutro,
+        // NÃO é erro — o modal simplesmente continua de onde parou.
+        if (signal?.aborted || (e as { name?: string })?.name === 'AbortError') {
+          setContactsLoading(false)
+          return
+        }
         console.error('Erro ao carregar contatos do modal de teste:', e)
         setContacts([])
         const status = (e as { status?: number })?.status
         setContactsError(
           status === 401 || status === 403
             ? 'Sua sessão expirou. Faça login novamente para carregar os contatos.'
-            : 'Não foi possível carregar os contatos. Verifique sua conexão e tente novamente.',
+            : status === 0
+              ? 'Não foi possível falar com o servidor. Verifique sua conexão e tente novamente.'
+              : 'Não foi possível carregar os contatos. Motivo: ' +
+                (e instanceof Error ? e.message : String(e)) +
+                '. Tente novamente.',
         )
         setContactsLoading(false)
-      })
-    return () => {
-      cancelled = true
+      }
+    },
+    [profile, authUnitId],
+  )
+
+  useEffect(() => {
+    if (!testOpen) return
+    const controller = new AbortController()
+    void loadTestContacts(controller.signal)
+    return () => controller.abort()
+  }, [testOpen, contactsRetry, loadTestContacts])
+
+  // Feedback do botão "Atualizar status": ícone girando + desabilitado durante a
+  // chamada; ao concluir, o texto muda para "Atualizado!" (ou aviso de falha)
+  // por alguns segundos — o usuário SABE que o clique funcionou e terminou.
+  const busy = loading || refreshing
+  const handleManualRefresh = async () => {
+    if (busy) return
+    setRefreshDone(false)
+    setRefreshFailed(false)
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+    const ok = await refresh()
+    if (ok) {
+      setRefreshDone(true)
+      refreshTimerRef.current = setTimeout(() => setRefreshDone(false), 3000)
+    } else {
+      setRefreshFailed(true)
+      refreshTimerRef.current = setTimeout(() => setRefreshFailed(false), 6000)
     }
-  }, [testOpen, profile, authUnitId, contactsRetry])
+  }
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+    }
+  }, [])
 
   const senderPhone = useMemo(() => {
     const raw = data?.connector_sender_phone || ''
@@ -470,12 +520,29 @@ export default function Integracoes() {
         <Button
           variant="outline"
           size="sm"
-          onClick={refresh}
-          disabled={loading}
-          className="border-[#BDA3D2]/50 text-[#45205F] text-xs self-start sm:self-auto"
+          onClick={handleManualRefresh}
+          disabled={busy}
+          aria-live="polite"
+          className={
+            refreshDone
+              ? 'border-emerald-400 text-emerald-800 bg-emerald-50 text-xs self-start sm:self-auto'
+              : refreshFailed
+                ? 'border-red-300 text-red-700 bg-red-50 text-xs self-start sm:self-auto'
+                : 'border-[#BDA3D2]/50 text-[#45205F] text-xs self-start sm:self-auto'
+          }
         >
-          <RefreshCw className={`size-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
-          Atualizar status
+          {refreshDone ? (
+            <Check className="size-3.5 mr-1.5" />
+          ) : (
+            <RefreshCw className={`size-3.5 mr-1.5 ${busy ? 'animate-spin' : ''}`} />
+          )}
+          {busy
+            ? 'Atualizando…'
+            : refreshDone
+              ? 'Atualizado!'
+              : refreshFailed
+                ? 'Falhou — tente de novo'
+                : 'Atualizar status'}
         </Button>
       </div>
 
