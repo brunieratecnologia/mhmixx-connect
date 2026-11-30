@@ -371,9 +371,10 @@ routerAdd(
 
     const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
 
-    // VERIFICAÇÃO 7 — reservas expiradas NÃO voltam para o fluxo automático:
-    // resultado indeterminado fica em 'processando' para revisão manual no painel
-    // (reenvio automático provocaria mensagens duplicadas no WhatsApp).
+    // RECUPERAÇÃO de reservas vencidas. Sem confirmação de envio (sem sent_at e
+    // sem wa_message_id) o item volta para 'programado' e é entregue de novo na
+    // varredura. Com envio confirmado fica em 'processando' para revisão manual
+    // (evita mensagem duplicada no WhatsApp). Cada item é tratado isoladamente.
     try {
       const stuck = e.app.findRecordsByFilter(
         'queue_items',
@@ -383,15 +384,27 @@ routerAdd(
         0,
       )
       for (const s of stuck) {
-        let until = null
-        const raw = s.getString('reserved_until', '')
-        if (raw) {
-          const d = new Date(String(raw).replace(' ', 'T').replace(/Z$/, '') + 'Z')
-          if (!isNaN(d.getTime())) until = d
-        }
-        if (until && Date.now() > until.getTime() + 60000) {
-          s.set('last_error', 'Reserva expirada sem resultado do conector — revisão manual.')
-          e.app.save(s) // segue em 'processando', sem reservar de novo
+        try {
+          let until = null
+          const raw = s.getString('reserved_until', '')
+          if (raw) {
+            const d = new Date(String(raw).replace(' ', 'T').replace(/Z$/, '') + 'Z')
+            if (!isNaN(d.getTime())) until = d
+          }
+          if (!until || Date.now() <= until.getTime() + 60000) continue
+          const confirmed = !!s.getString('sent_at', '') || !!s.getString('wa_message_id', '')
+          if (confirmed) {
+            const msg = 'Reserva expirada com envio confirmado — revisão manual.'
+            if (s.getString('last_error', '') === msg) continue
+            s.set('last_error', msg)
+          } else {
+            s.set('status', 'programado')
+            s.set('reserved_until', '')
+            s.set('last_error', 'Reserva expirada sem resultado do conector — reenfileirada.')
+          }
+          e.app.save(s)
+        } catch (errItem) {
+          console.warn('connector pending: falha ao recuperar item travado:', errItem)
         }
       }
     } catch (_) {}
@@ -690,13 +703,36 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
 
   const attempts = rec.getInt('attempts', 0)
   const maxAttempts = rec.getInt('max_attempts', 3)
-  let log = rec.get('execution_log')
+  // execution_log é campo JSON: o valor anterior é normalizado em array de
+  // entradas (array, objeto, string JSON ou texto puro) antes de qualquer save.
+  const prevRaw = rec.get('execution_log')
+  let prevLog = []
+  try {
+    let v = prevRaw
+    if (typeof v === 'string') v = v.trim() ? JSON.parse(v) : []
+    if (Array.isArray(v)) prevLog = JSON.parse(JSON.stringify(v))
+    else if (v && typeof v === 'object') prevLog = [JSON.parse(JSON.stringify(v))]
+  } catch (_) {
+    prevLog = [{ raw: String(prevRaw).slice(0, 1000) }]
+  }
   const entry = { at: nowIso(), outcome, wa_message_id: waMessageId, error: errorText }
-  if (Array.isArray(log)) {
-    log.push(entry)
-    rec.set('execution_log', log)
-  } else {
-    rec.set('execution_log', [entry])
+  rec.set('execution_log', prevLog.slice(-49).concat([entry]))
+  // Grava o registro; se o execution_log recusar o valor, regrava só a entrada atual.
+  // Devolve '' em sucesso ou a causa do erro (nunca lança para fora da rota).
+  const persist = () => {
+    try {
+      e.app.save(rec)
+      return ''
+    } catch (errSave) {
+      console.warn('connector result: gravação recusada — ' + String(errSave).slice(0, 200))
+      rec.set('execution_log', [entry])
+      try {
+        e.app.save(rec)
+        return ''
+      } catch (errAgain) {
+        return String(errAgain).slice(0, 300)
+      }
+    }
   }
 
   if (outcome === 'indeterminado') {
@@ -704,7 +740,8 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
     rec.set('status', 'processando')
     rec.set('last_error', errorText || 'Resultado indeterminado reportado pelo conector.')
     rec.set('reserved_until', '')
-    e.app.save(rec)
+    const errInd = persist()
+    if (errInd) return e.json(400, { error: 'Não foi possível gravar o resultado: ' + errInd })
     return e.json(200, { ok: true, status: 'processando' })
   }
 
@@ -716,7 +753,8 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
       rec.set('status', 'programado') // nova tentativa (apenas falha explícita)
     }
     rec.set('reserved_until', '')
-    e.app.save(rec)
+    const errFail = persist()
+    if (errFail) return e.json(400, { error: 'Não foi possível gravar o resultado: ' + errFail })
     return e.json(200, { ok: true, status: rec.getString('status', '') })
   }
 
@@ -735,7 +773,8 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
   } else {
     rec.set('status', 'enviado')
   }
-  e.app.save(rec)
+  const errSent = persist()
+  if (errSent) return e.json(400, { error: 'Não foi possível gravar o resultado: ' + errSent })
 
   // Telemetria: última mensagem enviada.
   try {
