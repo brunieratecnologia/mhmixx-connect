@@ -7,6 +7,7 @@ import { loadStoredKey, saveStoredKey, clearStoredKey } from '@/lib/connectorKey
 import { sha256Hex } from '@/lib/sha256'
 import { createZip, downloadZip } from '@/lib/zip'
 import { formatPhoneDisplay } from '@/lib/phone'
+import { useAuth } from '@/contexts/AuthContext'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -118,6 +119,7 @@ function StatCard({
 
 export default function Integracoes() {
   const { data, queue, counts, loading, refresh } = useConnectorStatus()
+  const { unitId: authUnitId, profile } = useAuth()
 
   // Chave de integração (exibida uma única vez após gerar)
   const [newKey, setNewKey] = useState<string | null>(null)
@@ -153,6 +155,12 @@ export default function Integracoes() {
   )
   const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [contacts, setContacts] = useState<Array<{ id: string; name: string; phone: string }>>([])
+  // Carregamento dos contatos do modal de teste: estado visível em vez de lista
+  // vazia silenciosa. Se a requisição falhar (sessão expirada, rede etc.), o
+  // modal mostra uma mensagem de erro em PT-BR orientando a refazer o login.
+  const [contactsLoading, setContactsLoading] = useState(false)
+  const [contactsError, setContactsError] = useState<string | null>(null)
+  const [contactsRetry, setContactsRetry] = useState(0)
 
   const hasKey = Boolean(data?.integration_key)
 
@@ -201,23 +209,44 @@ export default function Integracoes() {
   useEffect(() => {
     if (!testOpen) return
     let cancelled = false
+    setContactsLoading(true)
+    setContactsError(null)
+    // Filtro de unidade do perfil: gestor de unidade só vê os contatos da sua
+    // unidade; administrador geral vê todos. O modal nunca assume mais do que a
+    // regra da coleção (contacts.list = autenticado) devolve.
+    const filter =
+      profile === 'gestor_unidade' && authUnitId
+        ? pb.filter('active = true && unit = {:unitId}', { unitId: authUnitId })
+        : pb.filter('active = true')
     pb.collection('contacts')
-      .getFullList({ filter: 'active = true', sort: 'name', fields: 'id,name,phone' })
+      .getFullList({ filter, sort: 'name', fields: 'id,name,phone' })
       .then((recs) => {
-        if (!cancelled)
-          setContacts(
-            recs.map((r) => ({
-              id: r.id,
-              name: String(r.get('name', '')),
-              phone: String(r.get('phone', '')),
-            })),
-          )
+        if (cancelled) return
+        setContacts(
+          recs.map((r) => ({
+            id: r.id,
+            name: String(r.get('name', '')),
+            phone: String(r.get('phone', '')),
+          })),
+        )
+        setContactsLoading(false)
       })
-      .catch((e) => console.error('Erro ao carregar contatos:', e))
+      .catch((e) => {
+        if (cancelled) return
+        console.error('Erro ao carregar contatos do modal de teste:', e)
+        setContacts([])
+        const status = (e as { status?: number })?.status
+        setContactsError(
+          status === 401 || status === 403
+            ? 'Sua sessão expirou. Faça login novamente para carregar os contatos.'
+            : 'Não foi possível carregar os contatos. Verifique sua conexão e tente novamente.',
+        )
+        setContactsLoading(false)
+      })
     return () => {
       cancelled = true
     }
-  }, [testOpen])
+  }, [testOpen, profile, authUnitId, contactsRetry])
 
   const senderPhone = useMemo(() => {
     const raw = data?.connector_sender_phone || ''
@@ -993,19 +1022,51 @@ export default function Integracoes() {
               <Label htmlFor="test-contact" className="text-xs font-semibold">
                 Destinatário
               </Label>
-              <select
-                id="test-contact"
-                value={testContact}
-                onChange={(e) => setTestContact(e.target.value)}
-                className="w-full h-9 rounded-md border border-[#BDA3D2]/50 bg-white px-2 text-xs text-[#302338]"
-              >
-                <option value="">Selecione um contato…</option>
-                {contacts.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} — {formatPhoneDisplay(c.phone) || c.phone}
-                  </option>
-                ))}
-              </select>
+              {contactsLoading ? (
+                <p
+                  className="flex items-center gap-2 h-9 px-2 text-xs text-[#302338]/70"
+                  role="status"
+                >
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  Carregando contatos…
+                </p>
+              ) : contactsError ? (
+                <div
+                  role="alert"
+                  className="flex items-start justify-between gap-2 p-2.5 rounded-lg border bg-red-50 border-red-200 text-red-700 text-xs"
+                >
+                  <span>{contactsError}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setContactsRetry((n) => n + 1)}
+                    className="h-6 px-2 text-[11px] text-[#45205F] hover:bg-red-100"
+                  >
+                    Tentar novamente
+                  </Button>
+                </div>
+              ) : contacts.length === 0 ? (
+                <p className="p-2.5 rounded-lg border bg-amber-50 border-amber-200 text-amber-800 text-xs">
+                  Nenhum contato ativo encontrado{' '}
+                  {profile === 'gestor_unidade' ? 'na sua unidade' : ''}. Cadastre contatos na tela
+                  Contatos.
+                </p>
+              ) : (
+                <select
+                  id="test-contact"
+                  value={testContact}
+                  onChange={(e) => setTestContact(e.target.value)}
+                  className="w-full h-9 rounded-md border border-[#BDA3D2]/50 bg-white px-2 text-xs text-[#302338]"
+                >
+                  <option value="">Selecione um contato…</option>
+                  {contacts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} — {formatPhoneDisplay(c.phone) || c.phone}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div className="space-y-1.5">

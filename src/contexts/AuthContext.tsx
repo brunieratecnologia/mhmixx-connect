@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useMemo } from 'react'
 import pb from '@/lib/pocketbase/client'
+import { hasLocalSession, refreshSession, startSessionKeepalive } from '@/lib/session'
 import type { RecordModel } from 'pocketbase'
 
 export type UserProfile = 'admin_geral' | 'gestor_unidade' | 'operador' | 'visualizador'
@@ -20,6 +21,7 @@ interface LoginOptions {
 
 interface AuthContextType {
   user: ConnectUser | null
+  /** true enquanto a sessão salva está sendo validada com o servidor (boot). */
   loading: boolean
   profile: UserProfile
   unitId?: string
@@ -51,12 +53,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }
 
   useEffect(() => {
+    // O token vive no localStorage (padrão do SDK PocketBase JS) e sobrevive a
+    // fechar o navegador. Ao abrir o app, a sessão salva é VALIDADA com o
+    // servidor (authRefresh): válida → renovada (o relógio de 30 dias recomeça)
+    // e o usuário atualizado entra no estado; expirada → descartada de uma vez
+    // (sem sessão fantasma que renderiza telas e depois cai para /login);
+    // offline → mantém a sessão local e segue.
     syncAuth()
-    setLoading(false)
 
-    return pb.authStore.onChange(() => {
+    let cancelled = false
+    const boot = async () => {
+      if (hasLocalSession()) {
+        const res = await refreshSession()
+        if (cancelled) return
+        if (res.status === 'ok') {
+          const u = res.user
+          setUser({
+            ...u,
+            profile: (u.profile as UserProfile) || 'visualizador',
+          })
+        } else if (res.status === 'expired') {
+          setUser(null)
+        }
+      }
+      if (!cancelled) setLoading(false)
+    }
+    void boot()
+
+    const unsubscribe = pb.authStore.onChange(() => {
       syncAuth()
     })
+
+    // Renovação periódica (12 h + aba visível): se a sessão expirar com o app
+    // aberto, limpa o estado e o ProtectedRoute encaminha para /login.
+    const stopKeepalive = startSessionKeepalive(() => setUser(null))
+
+    return () => {
+      cancelled = true
+      unsubscribe()
+      stopKeepalive()
+    }
   }, [])
 
   const refreshUser = async () => {
@@ -103,11 +139,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const profile = useMemo<UserProfile>(() => user?.profile || 'visualizador', [user])
   const unitId = useMemo<string | undefined>(() => user?.unit_id, [user])
 
-  return (
-    <AuthContext.Provider value={{ user, loading, profile, unitId, login, logout, refreshUser }}>
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo(
+    () => ({ user, loading, profile, unitId, login, logout, refreshUser }),
+    [user, loading, profile, unitId],
   )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {

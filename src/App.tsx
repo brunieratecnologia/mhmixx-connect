@@ -1,7 +1,8 @@
 import React from 'react'
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { UnitProvider } from '@/contexts/UnitContext'
+import { toSafeRedirect } from '@/lib/safe-url'
 import Layout from '@/components/Layout'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
@@ -33,6 +34,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedProfiles?: st
   allowedProfiles,
 }) => {
   const { user, profile, loading } = useAuth()
+  const location = useLocation()
 
   if (loading) {
     return (
@@ -42,8 +44,10 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedProfiles?: st
     )
   }
 
+  // Sessão realmente ausente: manda para /login levando o caminho atual, para
+  // o usuário voltar exatamente para a tela em que estava após relogar.
   if (!user) {
-    return <Navigate to="/login" replace />
+    return <Navigate to={toSafeRedirect(location.pathname + location.search, '/login')} replace />
   }
 
   if (allowedProfiles && !allowedProfiles.includes(profile)) {

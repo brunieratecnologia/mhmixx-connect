@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
-import { useNavigate, Link } from 'react-router-dom'
+import { useNavigate, Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
+import { toSafeRedirect } from '@/lib/safe-url'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -10,6 +11,10 @@ import { AlertCircle, Lock, Mail, Eye, EyeOff, Loader2 } from 'lucide-react'
 export default function Login() {
   const { login } = useAuth()
   const navigate = useNavigate()
+  // Volta para a tela em que o usuário estava quando a sessão caiu (?next=,
+  // sempre mesma origem — toSafeRedirect rejeita URLs de outro domínio).
+  const [searchParams] = useSearchParams()
+  const returnTo = toSafeRedirect(searchParams.get('next'), '/')
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -29,15 +34,10 @@ export default function Login() {
     setLoading(false)
 
     if (res.success) {
-      navigate('/')
+      navigate(returnTo, { replace: true })
     } else {
       setError(res.error || 'Credenciais inválidas. Verifique seu e-mail e senha.')
     }
-  }
-
-  const fillAdmin = () => {
-    setEmail('admin@mhmixx.com.br')
-    setPassword('MHmixx@2025!')
   }
 
   return (
@@ -151,32 +151,6 @@ export default function Login() {
             )}
           </Button>
         </form>
-
-        {/* Dica de Acesso / Seed Inicial */}
-        <div className="p-3 bg-[#BDA3D2]/15 border border-[#BDA3D2]/30 rounded-lg text-xs space-y-1 text-[#302338]">
-          <div className="font-semibold text-[#45205F] flex justify-between items-center">
-            <span>Acesso Inicial do Administrador:</span>
-            <button
-              type="button"
-              onClick={fillAdmin}
-              className="text-[#783FA1] hover:underline font-bold text-[11px]"
-            >
-              Preencher automático
-            </button>
-          </div>
-          <div>
-            E-mail:{' '}
-            <code className="bg-white px-1 py-0.5 rounded border border-[#BDA3D2]/30 text-[#45205F]">
-              admin@mhmixx.com.br
-            </code>
-          </div>
-          <div>
-            Senha:{' '}
-            <code className="bg-white px-1 py-0.5 rounded border border-[#BDA3D2]/30 text-[#45205F]">
-              MHmixx@2025!
-            </code>
-          </div>
-        </div>
 
         <p className="text-center text-xs text-[#302338]/60">
           Versão 0.0.18 • Sistema independente MHMIXX CONNECT
