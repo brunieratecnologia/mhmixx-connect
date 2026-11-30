@@ -462,10 +462,19 @@ routerAdd(
       ':' +
       pad(d.getUTCSeconds())
 
-    // No modo de testes, apenas mensagens de teste (is_test = true) entram na
-    // fila do conector; no modo produção, apenas as mensagens reais.
+    // Filtro do modo de operação. No modo de testes, apenas mensagens de teste
+    // (is_test = true) entram na fila do conector. No modo PRODUÇÃO servem-se
+    // as mensagens reais E as de teste do administrador (ferramenta de
+    // verificação pontual, mantida em qualquer modo desde a v0.0.11): um item
+    // de teste criado pelo /test nasce com scheduled_at "agora" e PRECISA ser
+    // servido imediatamente — sem isto ele ficava eternamente em 'programado'
+    // no modo produção, pois o filtro is_test = false o excluía da varredura
+    // (regressão corrigida aqui; mesmo comportamento do /reserve abaixo, que
+    // sempre aceitou is_test = true em produção).
     const isTestFilter =
-      cfg.getString('sending_mode', 'testes') === 'producao' ? 'is_test = false' : 'is_test = true'
+      cfg.getString('sending_mode', 'testes') === 'producao'
+        ? '(is_test = false || is_test = true)'
+        : 'is_test = true'
     const items = e.app.findRecordsByFilter(
       'queue_items',
       'status = "programado" && ' + isTestFilter + ' && scheduled_at <= "' + cutoff + '"',

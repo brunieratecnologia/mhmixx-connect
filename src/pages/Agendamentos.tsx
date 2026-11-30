@@ -243,6 +243,67 @@ export default function Agendamentos() {
     return occurrences
   }, [startDate, endDate, frequency, selectedWeekdays, timesList])
 
+  const openEditWizard = async (sched: ScheduleRecord) => {
+    setEditingSched(sched)
+    setStep(1)
+    setSchedName(sched.name)
+    setSelectedMessageId(sched.message)
+    setUnitScope(sched.unit_scope || 'all')
+    setFrequency(sched.frequency)
+    setSelectedWeekdays(Array.isArray(sched.weekdays) ? sched.weekdays : [1, 2, 3, 4, 5])
+    setStartDate(
+      sched.start_date ? sched.start_date.slice(0, 10) : new Date().toISOString().split('T')[0],
+    )
+    setEndDate(sched.end_date || '')
+    setActive(sched.active !== false)
+    setSelectedContactIds([])
+    setSelectedSectorIds([])
+    setSelectedUnitIds([])
+    setTimesList(['08:00'])
+    setNewTimeInput('14:00')
+    setFormError(null)
+    setWizardOpen(true)
+
+    // Carrega os horários e destinatários persistidos deste agendamento.
+    try {
+      const [timesRes, recipsRes] = await Promise.all([
+        pb.collection('schedule_times').getFullList<{
+          id: string
+          schedule: string
+          time: string
+        }>({ filter: `schedule = "${sched.id}"`, sort: 'time' }),
+        pb.collection('schedule_recipients').getFullList<{
+          id: string
+          schedule: string
+          recipient_type: 'contact' | 'sector' | 'unit'
+          contact?: string
+          sector?: string
+          unit?: string
+        }>({ filter: `schedule = "${sched.id}"` }),
+      ])
+      const times = timesRes
+        .map((t) => (t.time || '').slice(0, 5))
+        .filter((t) => /^\d{2}:\d{2}$/.test(t))
+      if (times.length) setTimesList(Array.from(new Set(times)).sort())
+      for (const r of recipsRes) {
+        if (r.recipient_type === 'contact' && r.contact) {
+          setSelectedContactIds((prev) =>
+            prev.includes(r.contact!) ? prev : [...prev, r.contact!],
+          )
+        } else if (r.recipient_type === 'sector' && r.sector) {
+          setSelectedSectorIds((prev) => (prev.includes(r.sector!) ? prev : [...prev, r.sector!]))
+        } else if (r.recipient_type === 'unit' && r.unit) {
+          setSelectedUnitIds((prev) => (prev.includes(r.unit!) ? prev : [...prev, r.unit!]))
+        }
+      }
+    } catch (e) {
+      console.error('Erro ao carregar horários/destinatários do agendamento:', e)
+      setFormError(
+        'Não foi possível carregar os horários e destinatários salvos deste agendamento.',
+      )
+    }
+  }
+
   const openNewWizard = () => {
     setEditingSched(null)
     setStep(1)
@@ -549,6 +610,17 @@ export default function Agendamentos() {
                         <Button
                           variant="ghost"
                           size="sm"
+                          onClick={() => openEditWizard(sched)}
+                          className="h-7 text-xs text-[#45205F] hover:text-[#783FA1]"
+                        >
+                          <Edit2 className="size-3 mr-1" />
+                          Editar
+                        </Button>
+                      )}
+                      {canEdit && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
                           onClick={() => toggleStatus(sched)}
                           className={`h-7 text-xs ${
                             sched.active
@@ -583,7 +655,7 @@ export default function Agendamentos() {
         <DialogContent className="bg-[#FFFDF8] border-[#BDA3D2]/40 max-w-3xl text-[#302338]">
           <DialogHeader>
             <DialogTitle className="text-base font-bold text-[#45205F] flex items-center justify-between border-b border-[#BDA3D2]/20 pb-3">
-              <span>Novo Agendamento Inteligente</span>
+              <span>{editingSched ? 'Editar Agendamento' : 'Novo Agendamento Inteligente'}</span>
               {/* Stepper Header */}
               <div className="flex items-center gap-2 text-xs font-semibold">
                 <span
@@ -1087,8 +1159,10 @@ export default function Agendamentos() {
                   {saving ? (
                     <>
                       <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                      Salvando e Gerando Ocorrências...
+                      Salvando Alterações...
                     </>
+                  ) : editingSched ? (
+                    'Salvar Alterações'
                   ) : (
                     'Confirmar e Ativar Agendamento'
                   )}
