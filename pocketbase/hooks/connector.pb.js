@@ -409,6 +409,30 @@ routerAdd(
       }
     } catch (_) {}
 
+    // Itens de TESTE em 'falhou' voltam a fluir — com TETO de tentativas (5 no
+    // total) e janela de 30 minutos desde a última atualização, para nunca
+    // reenfileirar em loop infinito a cada varredura. Revive itens de teste
+    // antigos travados com attempts >= max_attempts.
+    try {
+      const failedTests = e.app.findRecordsByFilter(
+        'queue_items',
+        'status = "falhou" && is_test = true',
+        'updated',
+        10,
+        0,
+      )
+      for (const f of failedTests) {
+        if (f.getInt('attempts', 0) >= 5) continue
+        const upRaw = f.getString('updated', '')
+        if (!upRaw) continue
+        const up = new Date(String(upRaw).replace(' ', 'T').replace(/Z$/, '') + 'Z')
+        if (isNaN(up.getTime()) || Date.now() - up.getTime() < 30 * 60000) continue
+        f.set('status', 'programado')
+        e.app.save(f)
+        console.log('connector pending: item de teste reenfileirado após falha (' + f.id + ')')
+      }
+    } catch (_) {}
+
     // "Agora" no fuso de São Paulo (UTC-3 fixo) como corte da fila — sem Intl
     // (o JSVM do PocketBase não tem o objeto Intl).
     const d = new Date(Date.now() - 3 * 3600000)
@@ -717,20 +741,49 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
   }
   const entry = { at: nowIso(), outcome, wa_message_id: waMessageId, error: errorText }
   rec.set('execution_log', prevLog.slice(-49).concat([entry]))
-  // Grava o registro; se o execution_log recusar o valor, regrava só a entrada atual.
+  // Grava o registro em TRÊS níveis — o save nunca sai daqui recusado por
+  // validação de campo (em PocketBase, campo json recusa string contendo JSON;
+  // precisa ser valor JSON real — array/objeto/null):
+  //   1. registro completo, com o execution_log normalizado em array real;
+  //   2. com só a entrada atual no log — caso o valor ANTERIOR esteja de alguma
+  //      forma corrompido além da normalização;
+  //   3. mínimo indispensável em um registro RECARREGADO do banco, sem NENHUM
+  //      campo json: status, sent_at, wa_message_id, last_error, reserved_until
+  //      (e delivered_at na entrega) — o estado da fila avança mesmo que
+  //      qualquer campo opcional esteja recusando o valor.
   // Devolve '' em sucesso ou a causa do erro (nunca lança para fora da rota).
   const persist = () => {
     try {
       e.app.save(rec)
       return ''
     } catch (errSave) {
-      console.warn('connector result: gravação recusada — ' + String(errSave).slice(0, 200))
+      console.warn(
+        'connector result: gravação completa recusada — ' + String(errSave).slice(0, 200),
+      )
       rec.set('execution_log', [entry])
       try {
         e.app.save(rec)
         return ''
       } catch (errAgain) {
-        return String(errAgain).slice(0, 300)
+        console.warn(
+          'connector result: gravação com log mínimo recusada — ' + String(errAgain).slice(0, 200),
+        )
+        try {
+          const min = e.app.findRecordById('queue_items', rec.id)
+          min.set('status', rec.getString('status', ''))
+          min.set('sent_at', rec.getString('sent_at', ''))
+          min.set('wa_message_id', rec.getString('wa_message_id', ''))
+          min.set('last_error', rec.getString('last_error', ''))
+          min.set('reserved_until', '')
+          if (outcome === 'entregue') min.set('delivered_at', rec.getString('delivered_at', ''))
+          e.app.save(min)
+          console.warn(
+            'connector result: salvo o MÍNIMO indispensável (sem execution_log) — revisar o campo recusado.',
+          )
+          return ''
+        } catch (errMin) {
+          return String(errMin).slice(0, 300)
+        }
       }
     }
   }
@@ -747,7 +800,13 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
 
   if (outcome === 'falhou') {
     rec.set('last_error', errorText || 'Falha reportada pelo conector.')
-    if (attempts >= maxAttempts) {
+    // Itens de TESTE (is_test) têm limite próprio: o teste é disparado
+    // manualmente pelo administrador e precisa de novas chances mesmo com
+    // max_attempts = 1 — o teto é TEST_MAX_ATTEMPTS (5 tentativas no total).
+    // Mensagens reais continuam presas ao max_attempts do registro.
+    const TEST_MAX_ATTEMPTS = 5
+    const limit = rec.getBool('is_test', false) ? TEST_MAX_ATTEMPTS : maxAttempts
+    if (attempts >= limit) {
       rec.set('status', 'falhou')
     } else {
       rec.set('status', 'programado') // nova tentativa (apenas falha explícita)
