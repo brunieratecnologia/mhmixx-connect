@@ -1,11 +1,11 @@
-// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.10.
-// v0.0.10: a chave de integração viaja em TRÊS vias em TODA chamada ao
-// servidor — header X-Integration-Key (como antes), query string
-// integration_key (GET) e campo integration_key do corpo JSON (POST). O
-// servidor registrava 401 "chave ausente" mesmo com o conector carregando a
-// chave de 64 caracteres do config.json: forte indício de que algo no trajeto
-// até o Skip Cloud remove o header personalizado — com a chave também no
-// corpo/URL, a autenticação deixa de depender dele.
+// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.11.
+// v0.0.10 (mantido na v0.0.11): a chave de integração viaja em TRÊS vias em
+// TODA chamada ao servidor — header X-Integration-Key (como antes), query
+// string integration_key (GET) e campo integration_key do corpo JSON (POST).
+// O servidor registrava 401 "chave ausente" mesmo com o conector carregando
+// a chave de 64 caracteres do config.json: forte indício de que algo no
+// trajeto até o Skip Cloud remove o header personalizado — com a chave também
+// no corpo/URL, a autenticação deixa de depender dele.
 // v0.0.9: o Iniciar.bat encerra automaticamente QUALQUER conector antigo em
 // execução antes de subir o node novo (PowerShell matando todo node.exe cuja
 // linha de comando contenha o caminho do conector terminando em index.js, além
@@ -37,6 +37,9 @@
 // qrcode entra como dependência do pacote (qrcode-terminal sai); o cliente HTTP
 // do index.js falha LOCALMENTE quando a chave está ausente/vazia (o 401 real do
 // usuário era "header X-Integration-Key ausente" — processo antigo sem chave).
+// v0.0.11: whatsapp-web.js ^1.34.8 no package.json do pacote — correção do erro
+// "No LID for user" do WhatsApp (resolução de LID dos novos IDs de usuário).
+// Pacote do conector na versão 0.0.11 (APP_VERSION / package.json / LEIA-ME).
 // v0.0.7: o npm install do pacote NUNCA exige compilador C++/Visual Studio —
 // nenhuma dependência nativa (canvas, sharp, sqlite3 etc.) pode entrar no
 // package.json embutido (qrcode ^0.2.7 puxava canvas via node-gyp); e o
@@ -269,12 +272,11 @@ describe('pacote do conector — scripts .bat', () => {
     expect(index).toContain('chave de integração REJEITADA pelo servidor (HTTP 401)')
     // A chave em si NUNCA vai para o log (nem trecho dela).
     expect(index).not.toMatch(/console\.(log|warn|error)\([^)]*integration_key/)
-    expect(index).toMatch(/APP_VERSION = '0\.0\.10'/)
+    expect(index).toMatch(/APP_VERSION = '0\.0\.11'/)
   })
 
-  it('index.js v0.0.10: a chave viaja em TRÊS vias — header, query (GET) e corpo (POST)', () => {
+  it('index.js v0.0.9+: a chave viaja em TRÊS vias — header, query (GET) e corpo (POST)', () => {
     const index = files.find((f) => f.name === 'index.js')!.content
-    const cfg = JSON.parse(files.find((f) => f.name === 'config.json')!.content)
     // Via 1 — header, mantido por redundância.
     expect(index).toContain("'X-Integration-Key': key")
     // A chave vem do config.json exatamente como antes (não é outro valor).
@@ -397,7 +399,7 @@ describe('pacote do conector — scripts .bat', () => {
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')!.content
     const v = index.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
-    expect(v).toBe('0.0.10')
+    expect(v).toBe('0.0.11')
     expect(pkg.version).toBe(v)
     expect(readme).toContain('v' + v)
     // Cabeçalho impresso no log usa a constante (sem versão crava à mão).

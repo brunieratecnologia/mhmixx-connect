@@ -11,6 +11,9 @@
 //     sintaxe OBRIGATÓRIA e ficam — mesma regra da guarda assertPackageFile);
 //   - cada .bat termina com pause e exit /b (nunca fecha sem mostrar o motivo);
 //   - cada .bat grava log com data/hora (rotina :log + LOGFILE);
+//   - v0.0.11: whatsapp-web.js ^1.34.8 no package.json embutido (correção do
+//     erro "No LID for user" do WhatsApp); a checagem de versão segue exigindo
+//     coerência APP_VERSION = package.json = LEIA-ME;
 //   - v0.0.10: index.js manda a chave em TRÊS vias (header X-Integration-Key,
 //     query integration_key no GET, campo integration_key no corpo do POST);
 //   - v0.0.8: NENHUMA dependência NATIVA (canvas, sharp, sqlite3 etc.) no
@@ -270,22 +273,22 @@ for (const f of files) {
     const v = c.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
     const pkg = files.find((f) => f.name === 'package.json')
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')
-    if (v !== '0.0.10') fail(`index.js: APP_VERSION deveria ser 0.0.10, veio ${v}`)
+    if (v !== '0.0.11') fail(`index.js: APP_VERSION deveria ser 0.0.11, veio ${v}`)
     else if (!pkg || JSON.parse(pkg.content).version !== v)
       fail('index.js: package.json com versão divergente')
     else if (!readme || !readme.content.includes('v' + v))
       fail('index.js: LEIA-ME com versão divergente')
-    else ok('index.js: versão 0.0.10 coerente com package.json e LEIA-ME')
+    else ok('index.js: versão 0.0.11 coerente com package.json e LEIA-ME')
   }
 }
 
-// v0.0.10 — a chave de integração viaja em TRÊS vias em TODA chamada: header
-// X-Integration-Key (mantido por redundância), query string integration_key no
-// GET e campo integration_key no corpo JSON do POST. Motivo: o servidor
-// registrava 401 "chave ausente" mesmo com o conector carregando a chave de 64
-// caracteres do config.json — algo no trajeto até o Skip Cloud remove o header
-// personalizado; com a chave também no corpo/URL a autenticação não depende
-// mais dele.
+// v0.0.10 (mantido na v0.0.11) — a chave de integração viaja em TRÊS vias:
+// header X-Integration-Key (mantido por redundância), query string
+// integration_key no GET e campo integration_key no corpo JSON do POST.
+// Motivo: o servidor registrava 401 "chave ausente" mesmo com o conector
+// carregando a chave de 64 caracteres do config.json — algo no trajeto até o
+// Skip Cloud remove o header personalizado; com a chave também no corpo/URL a
+// autenticação não depende mais dele.
 {
   const idx = files.find((f) => f.name === 'index.js')
   if (!idx) {

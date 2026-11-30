@@ -145,18 +145,19 @@ function buildIndexJs(url: string): string {
  *
  * v0.0.11: whatsapp-web.js atualizado para ^1.34.8 (>= 1.33.3), que resolve
  *  o LID do destinatário antes de enviar — corrige o erro "No LID for user"
- *  do WhatsApp para contatos com quem o remetente nunca conversou. Nenhuma
+ *  do WhatsApp para contatos com quem o remetente nunca conversou (caso real:
+ *  ANDRE +5545991119445, número válido e com WhatsApp ativo). Nenhuma
  *  assinatura usada aqui mudou: Client, LocalAuth, eventos qr/ready/
  *  authenticated/disconnected/message_ack e sendMessage são os mesmos; o
  *  Chrome segue sendo localizado no cache win64-* (findChromeExecutable)
  *  com fallback no Edge instalado.
  *
- * v0.0.10: a chave de integração vai em TRÊS vias em TODA chamada — header
- *  X-Integration-Key, query string "integration_key" (GET) e campo
- *  "integration_key" do corpo JSON (POST). O servidor registrava 401 "chave
- *  ausente" mesmo com a chave carregada do config.json: algo no trajeto até
- *  a nuvem remove o header personalizado — com a chave também no corpo/URL a
- *  autenticação deixa de depender dele (redundância de propósito).
+ * v0.0.10 (mantido na v0.0.11): a chave de integração vai em TRÊS vias em TODA
+ *  chamada — header X-Integration-Key, query string "integration_key" (GET) e
+ *  campo "integration_key" do corpo JSON (POST). O servidor registrava 401
+ *  "chave ausente" mesmo com a chave carregada do config.json: algo no trajeto
+ *  até a nuvem remove o header personalizado — com a chave também no corpo/URL,
+ *  a autenticação deixa de depender dele (redundância de propósito).
  *
  * v0.0.9: o Iniciar.bat encerra qualquer conector antigo em execução antes
  *  de subir o novo (PowerShell: todo node.exe cuja linha de comando contenha
