@@ -1,4 +1,12 @@
-// MHMIXX CONNECT v0.0.10 — Conector Local Windows (whatsapp-web.js)
+// MHMIXX CONNECT v0.0.11 — Conector Local Windows (whatsapp-web.js)
+// v0.0.11: whatsapp-web.js atualizado para ^1.34.8 (>= 1.33.3) — a biblioteca
+//  resolve o LID do destinatário ANTES de enviar, corrigindo o erro
+//  "No LID for user" para contatos com quem o remetente nunca conversou
+//  (caso real: ANDRE +5545991119445, número válido e com WhatsApp ativo).
+//  Nenhuma API usada pelo conector mudou (Client, LocalAuth, eventos
+//  qr/ready/message_ack, sendMessage). O puppeteer transitivo mais novo
+//  continua gravando o Chrome em %USERPROFILE%\.cache\puppeteer\chrome\win64-*
+//  — o mesmo padrão que findChromeExecutable e o Instalar.bat já localizam.
 // v0.0.10: a chave de integração passa a viajar em TRÊS vias simultâneas em
 //  TODA chamada ao servidor — header X-Integration-Key (como antes), query
 //  string integration_key (GET) e campo integration_key do corpo JSON (POST).
@@ -133,7 +141,15 @@ function assertPackageFile(name: string, content: string): void {
 function buildIndexJs(url: string): string {
   return toCrlfText(`/**
  * MHMIXX CONNECT — Conector Local Windows para WhatsApp (whatsapp-web.js)
- * v0.0.10
+ * v0.0.11
+ *
+ * v0.0.11: whatsapp-web.js atualizado para ^1.34.8 (>= 1.33.3), que resolve
+ *  o LID do destinatário antes de enviar — corrige o erro "No LID for user"
+ *  do WhatsApp para contatos com quem o remetente nunca conversou. Nenhuma
+ *  assinatura usada aqui mudou: Client, LocalAuth, eventos qr/ready/
+ *  authenticated/disconnected/message_ack e sendMessage são os mesmos; o
+ *  Chrome segue sendo localizado no cache win64-* (findChromeExecutable)
+ *  com fallback no Edge instalado.
  *
  * v0.0.10: a chave de integração vai em TRÊS vias em TODA chamada — header
  *  X-Integration-Key, query string "integration_key" (GET) e campo
@@ -196,7 +212,7 @@ const readline = require('readline')
 const { Client, LocalAuth } = require('whatsapp-web.js')
 const qrcode = require('qrcode')
 
-const APP_VERSION = '0.0.10'
+const APP_VERSION = '0.0.11'
 const ROOT = __dirname
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const LOCK_PATH = path.join(os.tmpdir(), 'mhmixx-connector.lock')
@@ -1365,7 +1381,7 @@ function buildRemoveAutoStartBat(): string {
 // ---------------------------------------------------------------------------
 
 function buildReadme(url: string): string {
-  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.10)
+  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.11)
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -1549,14 +1565,14 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
 function buildPackageJson(): string {
   return toCrlfText(`{
   "name": "mhmixx-connector",
-  "version": "0.0.10",
+  "version": "0.0.11",
   "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "whatsapp-web.js": "^1.26.0",
+    "whatsapp-web.js": "^1.34.8",
     "qrcode": "^1.5.4"
   },
   "engines": {
