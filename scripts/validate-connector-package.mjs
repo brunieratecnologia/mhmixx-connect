@@ -268,12 +268,59 @@ for (const f of files) {
     const v = c.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
     const pkg = files.find((f) => f.name === 'package.json')
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')
-    if (v !== '0.0.8') fail(`index.js: APP_VERSION deveria ser 0.0.8, veio ${v}`)
+    if (v !== '0.0.9') fail(`index.js: APP_VERSION deveria ser 0.0.9, veio ${v}`)
     else if (!pkg || JSON.parse(pkg.content).version !== v)
       fail('index.js: package.json com versão divergente')
     else if (!readme || !readme.content.includes('v' + v))
       fail('index.js: LEIA-ME com versão divergente')
-    else ok('index.js: versão 0.0.8 coerente com package.json e LEIA-ME')
+    else ok('index.js: versão 0.0.9 coerente com package.json e LEIA-ME')
+  }
+}
+
+// v0.0.9 — Iniciar.bat: encerra conector antigo em execução ANTES de subir o
+// node novo; Parar.bat: encerra TODOS os processos node do conector, inclusive
+// os em segundo plano sem janela (mesma rotina PowerShell + PID do lock).
+{
+  const start = files.find((f) => f.name === 'Iniciar.bat')
+  const stop = files.find((f) => f.name === 'Parar.bat')
+  if (!start || !stop) {
+    if (!start) fail('Iniciar.bat: ausente no pacote')
+    if (!stop) fail('Parar.bat: ausente no pacote')
+  } else {
+    const s = start.content.split('\r\n')
+    const p = stop.content.split('\r\n')
+    const killNeedles = [
+      'set "KILL_TARGET=%~dp0index.js"',
+      'Get-CimInstance Win32_Process',
+      "name = 'node.exe'",
+      'Stop-Process',
+      "Contains('index.js')",
+      'mhmixx-connector.lock',
+    ]
+    for (const needle of killNeedles) {
+      if (!s.some((l) => l.includes(needle)))
+        fail(`Iniciar.bat: rotina de encerramento do conector antigo sem "${needle}"`)
+    }
+    for (const needle of killNeedles) {
+      if (!p.some((l) => l.includes(needle)))
+        fail(`Parar.bat: rotina robusta de encerramento sem "${needle}"`)
+    }
+    // Mensagem pedida quando há processo antigo (só no Iniciar).
+    if (!s.some((l) => l.includes('Encerrando conector antigo em execucao...')))
+      fail('Iniciar.bat: falta a mensagem "Encerrando conector antigo em execucao..."')
+    // No Iniciar, o encerramento vem ANTES de rodar "node index.js".
+    const idxKill = s.findIndex((l) => l.includes('set "KILL_TARGET=%~dp0index.js"'))
+    const idxRun = s.findIndex((l) => l.includes('node index.js'))
+    if (idxKill === -1 || idxRun === -1 || idxKill > idxRun)
+      fail('Iniciar.bat: encerramento do conector antigo precisa vir ANTES de "node index.js"')
+    // No Parar, o filtro por WINDOWTITLE é redundância e vem DEPOIS da rotina
+    // por linha de comando (os processos sem janela morrem primeiro).
+    const idxKillP = p.findIndex((l) => l.includes('set "KILL_TARGET=%~dp0index.js"'))
+    const idxTitleP = p.findIndex((l) => l.includes('WINDOWTITLE eq MHMIXX'))
+    if (idxKillP === -1 || idxTitleP === -1 || idxTitleP < idxKillP)
+      fail('Parar.bat: rotina por linha de comando precisa vir ANTES do filtro por WINDOWTITLE')
+    if (failures === 0)
+      ok('Iniciar.bat encerra conector antigo; Parar.bat mata todo node do conector (v0.0.9)')
   }
 }
 

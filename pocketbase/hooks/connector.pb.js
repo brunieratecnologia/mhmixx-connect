@@ -1,11 +1,19 @@
 /// <reference path="../pb_data/types.d.ts" />
 /**
- * MHMIXX CONNECT v0.0.2 — Conector local Windows (whatsapp-web.js)
+ * MHMIXX CONNECT v0.0.9 — Conector local Windows (whatsapp-web.js)
  *
  * Todas as funções são INLINE dentro de cada callback: o JSVM do PocketBase
  * executa callbacks em um pool separado, sem acesso a declarações top-level.
  *
- * Endpoints autenticados por chave de integração (header X-Integration-Key):
+ * v0.0.9 — TOLERÂNCIA na leitura da chave: ela é aceita de TODAS as fontes —
+ * header X-Integration-Key, body JSON (campos integration_key | key) ou query
+ * param integration_key. Motivo: conectores antigos (pré-v0.0.6) que ficaram
+ * rodando em segundo plano não enviam o header e geravam 401 "header ausente"
+ * eterno. A validação NÃO muda: sha256(chave recebida) x hash guardado, com
+ * chave pura ou o próprio hash aceitos como antes. Sem Intl em momento algum
+ * (o JSVM do PocketBase não tem o objeto Intl).
+ *
+ * Endpoints autenticados por chave de integração:
  *   GET  /backend/v1/mhmixx/connector/pending
  *   POST /backend/v1/mhmixx/connector/reserve
  *   POST /backend/v1/mhmixx/connector/result
@@ -296,8 +304,31 @@ routerAdd(
   'GET',
   '/backend/v1/mhmixx/connector/pending',
   (e) => {
-    const headers = e.requestInfo().headers || {}
-    const provided = headers['x-integration-key'] || headers['X-Integration-Key'] || ''
+    // v0.0.9 — chave aceita de TODAS as fontes (header, body JSON e query),
+    // nesta ordem; apenas a VALIDAÇÃO continua idêntica (sha256 x hash).
+    const ri = e.requestInfo()
+    const headers = ri.headers || {}
+    const bodyData = ri.body || {}
+    const headerKey = String(
+      headers['x-integration-key'] || headers['X-Integration-Key'] || '',
+    ).trim()
+    const bodyKey = String(bodyData.integration_key || bodyData.key || '').trim()
+    let queryKey = ''
+    try {
+      const q = ri.query
+      if (q) {
+        if (typeof q.Get === 'function') queryKey = String(q.Get('integration_key') || '').trim()
+        else if (q.integration_key !== undefined && q.integration_key !== null) {
+          queryKey = String(
+            Array.isArray(q.integration_key) ? q.integration_key[0] || '' : q.integration_key,
+          ).trim()
+        }
+      }
+    } catch (_) {
+      queryKey = ''
+    }
+    const provided = headerKey || bodyKey || queryKey
+    const keySource = headerKey ? 'header' : bodyKey ? 'body' : queryKey ? 'query' : ''
     let cfg = null
     try {
       cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
@@ -316,12 +347,16 @@ routerAdd(
       )
     }
     if (!provided) {
-      return unauthorized('header X-Integration-Key ausente ou vazio no request')
+      return unauthorized(
+        'chave ausente no request — nenhum header X-Integration-Key, campo body integration_key/key ou query param integration_key',
+      )
     }
     if (stored !== provided && $security.sha256(provided) !== stored) {
       const looksHash = /^[0-9a-f]{64}$/.test(String(provided))
       return unauthorized(
-        'sha256 da chave recebida não corresponde ao hash guardado (prefixo recebido: ' +
+        'chave recebida via ' +
+          (keySource || 'fonte desconhecida') +
+          ' mas sem correspondência — sha256 da chave não bate com o hash guardado (prefixo recebido: ' +
           prefixOf(provided) +
           ', prefixo guardado: ' +
           stored.slice(0, 6) +
@@ -330,7 +365,9 @@ routerAdd(
             : ''),
       )
     }
-    console.log('connector pending: chave ACEITA (prefixo ' + prefixOf(provided) + ')')
+    console.log(
+      'connector pending: chave ACEITA (via ' + keySource + ', prefixo ' + prefixOf(provided) + ')',
+    )
 
     const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
 
@@ -412,8 +449,31 @@ routerAdd(
 // ---------------------------------------------------------------------------
 
 routerAdd('POST', '/backend/v1/mhmixx/connector/reserve', (e) => {
-  const headers = e.requestInfo().headers || {}
-  const provided = headers['x-integration-key'] || headers['X-Integration-Key'] || ''
+  // v0.0.9 — chave aceita de TODAS as fontes (header, body JSON e query),
+  // nesta ordem; apenas a VALIDAÇÃO continua idêntica (sha256 x hash).
+  const ri = e.requestInfo()
+  const headers = ri.headers || {}
+  const bodyData = ri.body || {}
+  const headerKey = String(
+    headers['x-integration-key'] || headers['X-Integration-Key'] || '',
+  ).trim()
+  const bodyKey = String(bodyData.integration_key || bodyData.key || '').trim()
+  let queryKey = ''
+  try {
+    const q = ri.query
+    if (q) {
+      if (typeof q.Get === 'function') queryKey = String(q.Get('integration_key') || '').trim()
+      else if (q.integration_key !== undefined && q.integration_key !== null) {
+        queryKey = String(
+          Array.isArray(q.integration_key) ? q.integration_key[0] || '' : q.integration_key,
+        ).trim()
+      }
+    }
+  } catch (_) {
+    queryKey = ''
+  }
+  const provided = headerKey || bodyKey || queryKey
+  const keySource = headerKey ? 'header' : bodyKey ? 'body' : queryKey ? 'query' : ''
   let cfg = null
   try {
     cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
@@ -432,12 +492,16 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/reserve', (e) => {
     )
   }
   if (!provided) {
-    return unauthorized('header X-Integration-Key ausente ou vazio no request')
+    return unauthorized(
+      'chave ausente no request — nenhum header X-Integration-Key, campo body integration_key/key ou query param integration_key',
+    )
   }
   if (storedKey !== provided && $security.sha256(provided) !== storedKey) {
     const looksHash = /^[0-9a-f]{64}$/.test(String(provided))
     return unauthorized(
-      'sha256 da chave recebida não corresponde ao hash guardado (prefixo recebido: ' +
+      'chave recebida via ' +
+        (keySource || 'fonte desconhecida') +
+        ' mas sem correspondência — sha256 da chave não bate com o hash guardado (prefixo recebido: ' +
         prefixOf(provided) +
         ', prefixo guardado: ' +
         storedKey.slice(0, 6) +
@@ -446,7 +510,9 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/reserve', (e) => {
           : ''),
     )
   }
-  console.log('connector reserve: chave ACEITA (prefixo ' + prefixOf(provided) + ')')
+  console.log(
+    'connector reserve: chave ACEITA (via ' + keySource + ', prefixo ' + prefixOf(provided) + ')',
+  )
 
   const body = e.requestInfo().body || {}
   const id = String(body.id || '')
@@ -511,8 +577,31 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/reserve', (e) => {
 // ---------------------------------------------------------------------------
 
 routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
-  const headers = e.requestInfo().headers || {}
-  const provided = headers['x-integration-key'] || headers['X-Integration-Key'] || ''
+  // v0.0.9 — chave aceita de TODAS as fontes (header, body JSON e query),
+  // nesta ordem; apenas a VALIDAÇÃO continua idêntica (sha256 x hash).
+  const ri = e.requestInfo()
+  const headers = ri.headers || {}
+  const bodyData = ri.body || {}
+  const headerKey = String(
+    headers['x-integration-key'] || headers['X-Integration-Key'] || '',
+  ).trim()
+  const bodyKey = String(bodyData.integration_key || bodyData.key || '').trim()
+  let queryKey = ''
+  try {
+    const q = ri.query
+    if (q) {
+      if (typeof q.Get === 'function') queryKey = String(q.Get('integration_key') || '').trim()
+      else if (q.integration_key !== undefined && q.integration_key !== null) {
+        queryKey = String(
+          Array.isArray(q.integration_key) ? q.integration_key[0] || '' : q.integration_key,
+        ).trim()
+      }
+    }
+  } catch (_) {
+    queryKey = ''
+  }
+  const provided = headerKey || bodyKey || queryKey
+  const keySource = headerKey ? 'header' : bodyKey ? 'body' : queryKey ? 'query' : ''
   let cfg = null
   try {
     cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
@@ -531,12 +620,16 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
     )
   }
   if (!provided) {
-    return unauthorized('header X-Integration-Key ausente ou vazio no request')
+    return unauthorized(
+      'chave ausente no request — nenhum header X-Integration-Key, campo body integration_key/key ou query param integration_key',
+    )
   }
   if (storedKey !== provided && $security.sha256(provided) !== storedKey) {
     const looksHash = /^[0-9a-f]{64}$/.test(String(provided))
     return unauthorized(
-      'sha256 da chave recebida não corresponde ao hash guardado (prefixo recebido: ' +
+      'chave recebida via ' +
+        (keySource || 'fonte desconhecida') +
+        ' mas sem correspondência — sha256 da chave não bate com o hash guardado (prefixo recebido: ' +
         prefixOf(provided) +
         ', prefixo guardado: ' +
         storedKey.slice(0, 6) +
@@ -545,7 +638,9 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
           : ''),
     )
   }
-  console.log('connector result: chave ACEITA (prefixo ' + prefixOf(provided) + ')')
+  console.log(
+    'connector result: chave ACEITA (via ' + keySource + ', prefixo ' + prefixOf(provided) + ')',
+  )
 
   const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
   const body = e.requestInfo().body || {}
@@ -658,8 +753,31 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/result', (e) => {
 // ---------------------------------------------------------------------------
 
 routerAdd('POST', '/backend/v1/mhmixx/connector/heartbeat', (e) => {
-  const headers = e.requestInfo().headers || {}
-  const provided = headers['x-integration-key'] || headers['X-Integration-Key'] || ''
+  // v0.0.9 — chave aceita de TODAS as fontes (header, body JSON e query),
+  // nesta ordem; apenas a VALIDAÇÃO continua idêntica (sha256 x hash).
+  const ri = e.requestInfo()
+  const headers = ri.headers || {}
+  const bodyData = ri.body || {}
+  const headerKey = String(
+    headers['x-integration-key'] || headers['X-Integration-Key'] || '',
+  ).trim()
+  const bodyKey = String(bodyData.integration_key || bodyData.key || '').trim()
+  let queryKey = ''
+  try {
+    const q = ri.query
+    if (q) {
+      if (typeof q.Get === 'function') queryKey = String(q.Get('integration_key') || '').trim()
+      else if (q.integration_key !== undefined && q.integration_key !== null) {
+        queryKey = String(
+          Array.isArray(q.integration_key) ? q.integration_key[0] || '' : q.integration_key,
+        ).trim()
+      }
+    }
+  } catch (_) {
+    queryKey = ''
+  }
+  const provided = headerKey || bodyKey || queryKey
+  const keySource = headerKey ? 'header' : bodyKey ? 'body' : queryKey ? 'query' : ''
   let cfg = null
   try {
     cfg = e.app.findFirstRecordByData('integrations_config', 'key', 'main')
@@ -679,12 +797,16 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/heartbeat', (e) => {
     )
   }
   if (!provided) {
-    return unauthorized('header X-Integration-Key ausente ou vazio no request')
+    return unauthorized(
+      'chave ausente no request — nenhum header X-Integration-Key, campo body integration_key/key ou query param integration_key',
+    )
   }
   if (storedKey !== provided && $security.sha256(provided) !== storedKey) {
     const looksHash = /^[0-9a-f]{64}$/.test(String(provided))
     return unauthorized(
-      'sha256 da chave recebida não corresponde ao hash guardado (prefixo recebido: ' +
+      'chave recebida via ' +
+        (keySource || 'fonte desconhecida') +
+        ' mas sem correspondência — sha256 da chave não bate com o hash guardado (prefixo recebido: ' +
         prefixOf(provided) +
         ', prefixo guardado: ' +
         storedKey.slice(0, 6) +
@@ -693,7 +815,9 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/heartbeat', (e) => {
           : ''),
     )
   }
-  console.log('connector heartbeat: chave ACEITA (prefixo ' + prefixOf(provided) + ')')
+  console.log(
+    'connector heartbeat: chave ACEITA (via ' + keySource + ', prefixo ' + prefixOf(provided) + ')',
+  )
 
   const nowIso = () => new Date().toISOString().replace('T', ' ').replace('Z', '') + 'Z'
   const body = e.requestInfo().body || {}

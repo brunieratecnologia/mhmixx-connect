@@ -1,4 +1,11 @@
-// MHMIXX CONNECT v0.0.8 — Conector Local Windows (whatsapp-web.js)
+// MHMIXX CONNECT v0.0.9 — Conector Local Windows (whatsapp-web.js)
+// v0.0.9: Iniciar.bat encerra qualquer conector antigo em execução antes de
+//  subir o novo (PowerShell matando todo node.exe cuja linha de comando
+//  contenha "<pasta do conector>...\index.js") — o processo FANTASMA de versões
+//  antigas (que enviavam a chave de jeito diferente) continuava batendo 401 no
+//  servidor mesmo depois de o usuário extrair o pacote novo. Parar.bat passa a
+//  usar a MESMA rotina: encerra TODOS os node.exe do conector, inclusive os
+//  rodando em segundo plano sem janela (o filtro por WINDOWTITLE não os via).
 // v0.0.8: o pacote passa a incluir AutoInicio.bat e RemoverAutoInicio.bat —
 //  inicialização automática do conector ao ligar o Windows via chave Run do
 //  registro do usuário (HKCU\Software\Microsoft\Windows\CurrentVersion\Run),
@@ -119,7 +126,13 @@ function assertPackageFile(name: string, content: string): void {
 function buildIndexJs(url: string): string {
   return toCrlfText(`/**
  * MHMIXX CONNECT — Conector Local Windows para WhatsApp (whatsapp-web.js)
- * v0.0.8
+ * v0.0.9
+ *
+ * v0.0.9: o Iniciar.bat encerra qualquer conector antigo em execução antes
+ *  de subir o novo (PowerShell: todo node.exe cuja linha de comando contenha
+ *  "<pasta do conector>index.js" é finalizado). O Parar.bat usa a mesma
+ *  rotina — encerra TODOS os processos node do conector, inclusive os em
+ *  segundo plano sem janela (que o filtro por WINDOWTITLE nunca viu).
  *
  * v0.0.8: o pacote passa a trazer AutoInicio.bat (registra o conector para
  *  iniciar sozinho quando o Windows ligar, via chave Run do registro do
@@ -169,7 +182,7 @@ const readline = require('readline')
 const { Client, LocalAuth } = require('whatsapp-web.js')
 const qrcode = require('qrcode')
 
-const APP_VERSION = '0.0.8'
+const APP_VERSION = '0.0.9'
 const ROOT = __dirname
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const LOCK_PATH = path.join(os.tmpdir(), 'mhmixx-connector.lock')
@@ -990,6 +1003,36 @@ function buildStartBat(): string {
   L.push('pause >nul')
   L.push('')
   L.push(':check_deps')
+  // v0.0.9 — processo FANTASMA: versoes antigas do conector continuavam rodando
+  // em segundo plano (sem janela visivel) depois de o usuario extrair o pacote
+  // novo, batendo heartbeat 401 no servidor. Antes de subir o node novo, TODO
+  // node.exe cujo comando contenha o caminho deste conector (ou "index.js") e
+  // o PID gravado no lock (fonte confiavel mesmo quando a linha de comando nao
+  // traz o caminho completo) sao finalizados via PowerShell.
+  L.push('call :log "Verificando se existe conector antigo em execucao..."')
+  L.push('set "KILL_TARGET=%~dp0index.js"')
+  L.push(
+    "powershell -NoProfile -Command \"$t = '%KILL_TARGET%'.ToLower(); $k = 0; Get-CimInstance Win32_Process -Filter \\\"name = 'node.exe'\\\" | ForEach-Object { $cl = $_.CommandLine; if ($cl -and ($cl.ToLower().Contains($t) -or $cl.ToLower().Contains('index.js'))) { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $k = 1 } }; if ($k -eq 1) { exit 1 }\" >nul 2>nul",
+  )
+  L.push('if errorlevel 1 goto killed_old')
+  L.push('goto kill_old_lock')
+  L.push('')
+  L.push(':killed_old')
+  L.push('call :log "Encerrando conector antigo em execucao..."')
+  L.push('echo Encerrando conector antigo em execucao...')
+  L.push('ping -n 3 127.0.0.1 >nul')
+  L.push('')
+  L.push(':kill_old_lock')
+  L.push('set "LOCKPID="')
+  L.push('if exist "%TEMP%\\mhmixx-connector.lock" set /p LOCKPID=<"%TEMP%\\mhmixx-connector.lock"')
+  L.push('if not defined LOCKPID goto kill_old_done')
+  L.push(
+    'powershell -NoProfile -Command "Stop-Process -Id %LOCKPID% -Force -ErrorAction SilentlyContinue" >nul 2>nul',
+  )
+  L.push('del /f /q "%TEMP%\\mhmixx-connector.lock" >nul 2>nul')
+  L.push('')
+  L.push(':kill_old_done')
+  L.push('call :log "Nenhuma instancia antiga restante. Iniciando o conector."')
   L.push('if exist "node_modules" goto start_connector')
   L.push('call :log "ERRO: dependencias nao instaladas. node_modules ausente."')
   L.push('echo.')
@@ -1041,7 +1084,22 @@ function buildStopBat(): string {
   L.push(...batHeader('MHMIXX CONNECT - Parar Conector', 'parar.log'))
   L.push('call :log "Solicitado encerramento do conector."')
   L.push('echo Encerrando o conector MHMIXX CONNECT...')
-  // Encerra apenas a janela do conector (titulo fixo), nao outros processos Node.
+  // v0.0.9 — encerra TODOS os processos node do conector, inclusive os em
+  // segundo plano SEM janela (o filtro WINDOWTITLE nunca os via e o fantasma
+  // de versao antiga ficava batendo heartbeat 401 no servidor).
+  L.push('set "KILL_TARGET=%~dp0index.js"')
+  L.push(
+    'powershell -NoProfile -Command "$t = \'%KILL_TARGET%\'.ToLower(); $k = 0; Get-CimInstance Win32_Process -Filter \\"name = \'node.exe\'\\" | ForEach-Object { $cl = $_.CommandLine; if ($cl -and ($cl.ToLower().Contains($t) -or $cl.ToLower().Contains(\'index.js\'))) { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $k = 1 } }; if ($k -eq 1) { exit 1 }" >> "%LOGFILE%" 2>&1',
+  )
+  L.push('set "LOCKPID="')
+  L.push('if exist "%TEMP%\\mhmixx-connector.lock" set /p LOCKPID=<"%TEMP%\\mhmixx-connector.lock"')
+  L.push('if not defined LOCKPID goto stop_lock_done')
+  L.push(
+    'powershell -NoProfile -Command "Stop-Process -Id %LOCKPID% -Force -ErrorAction SilentlyContinue" >nul 2>nul',
+  )
+  L.push('del /f /q "%TEMP%\\mhmixx-connector.lock" >nul 2>nul')
+  L.push(':stop_lock_done')
+  // Janela visivel do conector (titulo fixo) tambem e encerrada, por redundancia.
   L.push(
     'taskkill /F /FI "WINDOWTITLE eq MHMIXX CONNECT - Conector WhatsApp*" /IM node.exe >> "%LOGFILE%" 2>&1',
   )
@@ -1277,7 +1335,7 @@ function buildRemoveAutoStartBat(): string {
 // ---------------------------------------------------------------------------
 
 function buildReadme(url: string): string {
-  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.8)
+  return toCrlfText(`# MHMIXX CONNECT — Conector Local WhatsApp (v0.0.9)
 
 Guia de instalação e uso no Windows 10 (ou superior).
 
@@ -1371,6 +1429,14 @@ WhatsApp, número remetente conectado, pendências e falhas.
 3. Verifique se o administrador **ativou o modo de envio** na tela Integrações (no modo
    de testes, os envios ficam bloqueados — só o envio de teste funciona).
 
+**O painel mostra Offline / erro de chave (HTTP 401)?**
+A partir da v0.0.9, **feche e abra o Iniciar.bat**: ele encerra automaticamente qualquer
+conector antigo que tenha ficado rodando em segundo plano (versões antigas enviavam a
+chave de um jeito que o servidor rejeita — a v0.0.6 em diante envia sempre no header
+X-Integration-Key, e o servidor agora também aceita a chave pelo corpo ou pela URL).
+Se ainda assim aparecer 401, baixe o pacote novamente na tela Integrações — a chave
+pura vem embutida no config.json — e rode Instalar.bat, depois Iniciar.bat.
+
 **Preciso programar algo ou editar código?**
 Não. Com o config.json embutido no pacote não há nada para configurar à mão; sem ele,
 o Iniciar.bat pergunta a chave na primeira execução.
@@ -1450,7 +1516,7 @@ export function buildConnectorFiles(serverUrl: string, integrationKey?: string):
 function buildPackageJson(): string {
   return toCrlfText(`{
   "name": "mhmixx-connector",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "Conector local Windows do MHMIXX CONNECT para envio de mensagens WhatsApp via whatsapp-web.js",
   "main": "index.js",
   "scripts": {

@@ -1,4 +1,13 @@
-// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.8.
+// Teste de QA: regras críticas dos .bat do pacote do conector v0.0.9.
+// v0.0.9: o Iniciar.bat encerra automaticamente QUALQUER conector antigo em
+// execução antes de subir o node novo (PowerShell matando todo node.exe cuja
+// linha de comando contenha o caminho do conector terminando em index.js, além
+// do PID gravado no lock %TEMP%\mhmixx-connector.lock) — o processo fantasma de
+// versões antigas continuava batendo heartbeat 401 no servidor mesmo depois de
+// o usuário extrair o pacote novo. O Parar.bat usa a MESMA rotina: encerra TODOS
+// os processos node do conector, inclusive os em segundo plano sem janela (o
+// filtro por WINDOWTITLE nunca os viu). Servidor: heartbeat/pending/reserve/
+// result aceitam a chave vindas de header, body JSON ou query param.
 // v0.0.3: Instalar.bat baixa o Chrome do Puppeteer (npx puppeteer browsers install
 // chrome) — sem isso o conector falhava com "Could not find Chrome"; o index.js
 // tem rede de segurança (ensureChrome) e diagnóstico claro de chave (401 x ausente).
@@ -126,7 +135,7 @@ describe('pacote do conector — scripts .bat', () => {
     },
   )
 
-  it('AutoInicio.bat v0.0.8: grava entrada Run em HKCU apontando para o Iniciar.bat', () => {
+  it('AutoInicio.bat v0.0.9: grava entrada Run em HKCU apontando para o Iniciar.bat', () => {
     const lines = batLines(
       'AutoInicio.bat',
       files.find((f) => f.name === 'AutoInicio.bat')!.content,
@@ -151,7 +160,7 @@ describe('pacote do conector — scripts .bat', () => {
     ).toBe(true)
   })
 
-  it('RemoverAutoInicio.bat v0.0.8: remove a entrada Run e confirma', () => {
+  it('RemoverAutoInicio.bat v0.0.9: remove a entrada Run e confirma', () => {
     const lines = batLines(
       'RemoverAutoInicio.bat',
       files.find((f) => f.name === 'RemoverAutoInicio.bat')!.content,
@@ -253,7 +262,7 @@ describe('pacote do conector — scripts .bat', () => {
     expect(index).toContain('chave de integração REJEITADA pelo servidor (HTTP 401)')
     // A chave em si NUNCA vai para o log (nem trecho dela).
     expect(index).not.toMatch(/console\.(log|warn|error)\([^)]*integration_key/)
-    expect(index).toMatch(/APP_VERSION = '0\.0\.8'/)
+    expect(index).toMatch(/APP_VERSION = '0\.0\.9'/)
   })
 
   it('index.js v0.0.6: QR Code abre como IMAGEM no navegador, nunca ASCII no log', () => {
@@ -350,7 +359,7 @@ describe('pacote do conector — scripts .bat', () => {
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
     const readme = files.find((f) => f.name === 'LEIA-ME.txt')!.content
     const v = index.match(/APP_VERSION = '([0-9.]+)'/)?.[1]
-    expect(v).toBe('0.0.8')
+    expect(v).toBe('0.0.9')
     expect(pkg.version).toBe(v)
     expect(readme).toContain('v' + v)
     // Cabeçalho impresso no log usa a constante (sem versão crava à mão).
@@ -360,7 +369,7 @@ describe('pacote do conector — scripts .bat', () => {
     expect(pkg.dependencies['qrcode-terminal']).toBeUndefined()
   })
 
-  it('package.json v0.0.8: NENHUMA dependência nativa no pacote — npm install nunca exige Visual Studio', () => {
+  it('package.json v0.0.9: NENHUMA dependência nativa no pacote — npm install nunca exige Visual Studio', () => {
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.content)
     // Pacotes NATIVOS conhecidos (compilam via node-gyp — exigem toolset VC++).
     const NATIVE_PKGS = [
@@ -476,6 +485,72 @@ describe('pacote do conector — scripts .bat', () => {
       if (t !== '') {
         expect(/\(\s*$/.test(t)).toBe(false)
         expect(/^\s*\)/.test(t)).toBe(false)
+      }
+    }
+  })
+
+  it('Iniciar.bat v0.0.9: encerra conector antigo em execução antes de subir o node novo', () => {
+    const lines = batLines('Iniciar.bat', files.find((f) => f.name === 'Iniciar.bat')!.content)
+    // Rotina PowerShell: mata todo node.exe cujo comando contenha o caminho do
+    // conector terminando em index.js (ou "index.js" — cobre o caso em que a
+    // linha de comando do fantasma não traz o caminho completo).
+    expect(lines.some((l) => l.includes('set "KILL_TARGET=%~dp0index.js"'))).toBe(true)
+    const kill = lines.find(
+      (l) => l.includes('powershell') && l.includes('Get-CimInstance Win32_Process'),
+    )
+    expect(kill).toBeTruthy()
+    expect(kill!).toContain("name = 'node.exe'")
+    expect(kill!).toContain('Stop-Process')
+    expect(kill!).toContain("Contains('index.js')")
+    // Fluxo goto/rótulos e mensagem pedida pelo usuário quando há processo antigo.
+    expect(lines).toContain('if errorlevel 1 goto killed_old')
+    expect(lines).toContain(':killed_old')
+    expect(lines.some((l) => l.includes('Encerrando conector antigo em execucao...'))).toBe(true)
+    // PID do lock (%TEMP%\mhmixx-connector.lock) também é finalizado — fonte
+    // confiável mesmo quando a linha de comando não traz o caminho completo.
+    expect(lines.some((l) => l.includes('mhmixx-connector.lock'))).toBe(true)
+    expect(lines).toContain(':kill_old_lock')
+    expect(lines).toContain(':kill_old_done')
+    // O encerramento acontece ANTES de "node index.js" — nunca depois.
+    const idxKill = lines.indexOf('set "KILL_TARGET=%~dp0index.js"')
+    const idxRun = lines.findIndex((l) => l.includes('node index.js'))
+    expect(idxKill).toBeGreaterThan(-1)
+    expect(idxKill).toBeLessThan(idxRun)
+    // Nenhum parêntese no trecho novo (fluxo goto/rótulos).
+    for (const l of lines.slice(idxKill, idxRun)) {
+      const t = l.trim()
+      if (t !== '') {
+        expect(/\(\s*$/.test(t)).toBe(false)
+        expect(/^\s*\)/.test(t)).toBe(false)
+        if (/^@?echo\b/i.test(t)) expect(/[()]/.test(t)).toBe(false)
+      }
+    }
+  })
+
+  it('Parar.bat v0.0.9: encerra TODOS os processos node do conector, inclusive sem janela', () => {
+    const lines = batLines('Parar.bat', files.find((f) => f.name === 'Parar.bat')!.content)
+    // Mesma rotina PowerShell do Iniciar.bat (linha de comando, não só janela).
+    expect(lines.some((l) => l.includes('set "KILL_TARGET=%~dp0index.js"'))).toBe(true)
+    const kill = lines.find(
+      (l) => l.includes('powershell') && l.includes('Get-CimInstance Win32_Process'),
+    )
+    expect(kill).toBeTruthy()
+    expect(kill!).toContain('Stop-Process')
+    // PID do lock também é morto (processo em segundo plano sem janela).
+    expect(lines.some((l) => l.includes('mhmixx-connector.lock'))).toBe(true)
+    expect(lines).toContain(':stop_lock_done')
+    // Filtro por janela fica por último (redundância), nunca é o único método.
+    const idxKill = lines.indexOf('set "KILL_TARGET=%~dp0index.js"')
+    const idxTitle = lines.findIndex((l) => l.includes('WINDOWTITLE eq MHMIXX'))
+    expect(idxKill).toBeGreaterThan(-1)
+    expect(idxTitle).toBeGreaterThan(idxKill)
+    // Fluxo goto/rótulos: sem parêntese em echo nem bloco no trecho novo.
+    for (const l of lines.slice(0, idxTitle)) {
+      const t = l.trim()
+      if (t !== '') {
+        expect(/\(\s*$/.test(t)).toBe(false)
+        expect(/^\s*\)/.test(t)).toBe(false)
+        if (/^@?echo\b/i.test(t)) expect(/[()]/.test(t)).toBe(false)
       }
     }
   })
