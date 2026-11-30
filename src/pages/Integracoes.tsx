@@ -228,21 +228,31 @@ export default function Integracoes() {
           ? pb.filter('active = true && unit = {:unitId}', { unitId: authUnitId })
           : pb.filter('active = true')
       try {
-        const recs = await pb.collection('contacts').getFullList({
+        const recs = await pb.collection('contacts').getFullList<{
+          id: string
+          name: string
+          phone: string
+        }>({
           filter,
           sort: 'name',
           fields: 'id,name,phone',
           signal,
         })
+        // CAUSA DO BUG "e.get is not a function" CORRIGIDA: o SDK PocketBase
+        // deste projeto devolve os registros como objetos simples (mesmo padrão
+        // de Contatos.tsx e useConnectorStatus.ts) — os campos se leem direto
+        // (r.name, r.phone). O antigo r.get('name') é API de OUTRA versão do
+        // SDK e não existe aqui, o que estourava no .map e caía no catch como
+        // "Motivo: e.get is not a function" — mesmo com a requisição 200.
         setContacts(
           recs.map((r) => ({
             id: r.id,
-            name: String(r.get('name', '')),
-            phone: String(r.get('phone', '')),
+            name: String(r.name ?? ''),
+            phone: String(r.phone ?? ''),
           })),
         )
         setContactsLoading(false)
-      } catch (e) {
+      } catch (e: unknown) {
         // Aborto (fechar o modal, re-render, nova tentativa): estado neutro,
         // NÃO é erro — o modal simplesmente continua de onde parou.
         if (signal?.aborted || (e as { name?: string })?.name === 'AbortError') {
