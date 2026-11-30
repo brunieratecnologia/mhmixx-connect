@@ -54,6 +54,7 @@ import {
   Info,
   Lock,
   Check,
+  Rocket,
 } from 'lucide-react'
 
 function fmtDateTime(value?: string | null) {
@@ -575,6 +576,13 @@ export default function Integracoes() {
                 ) : (
                   <StatusBadge offline>Offline</StatusBadge>
                 )}
+                {data?.sending_mode === 'producao' ? (
+                  <StatusBadge ok>
+                    <Rocket className="size-3" /> Produção ativa
+                  </StatusBadge>
+                ) : (
+                  <StatusBadge>Modo de testes</StatusBadge>
+                )}
                 {data?.sending_paused ? (
                   <StatusBadge offline>
                     <Pause className="size-3" /> Envios pausados
@@ -890,7 +898,7 @@ export default function Integracoes() {
                   </Button>
                 </div>
 
-                {/* Alternância de modo */}
+                {/* Modo de operação */}
                 <div className="space-y-2 pt-2 border-t border-[#BDA3D2]/20">
                   <Label className="text-xs font-semibold text-[#45205F]">Modo de operação</Label>
                   <div className="grid grid-cols-2 gap-3">
@@ -905,18 +913,40 @@ export default function Integracoes() {
                       Modo de testes (padrão)
                     </div>
                     <div
-                      className="p-3 rounded-xl border border-gray-300 bg-gray-100 flex items-center gap-2 text-xs font-bold text-gray-400 select-none"
-                      title="Bloqueado: será liberado somente após a homologação do conector local no WhatsApp real."
+                      className={`p-3 rounded-xl border flex items-center gap-2 text-xs font-bold ${
+                        data?.sending_mode === 'producao'
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                          : 'border-gray-300 bg-gray-100 text-gray-400'
+                      }`}
                     >
-                      <Lock className="size-3.5 text-gray-500" />
-                      Modo de produção (bloqueado)
+                      {data?.sending_mode === 'producao' ? (
+                        <>
+                          <Rocket className="size-3.5" />
+                          Modo de produção ativo
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="size-3.5 text-gray-500" />
+                          Modo de produção (bloqueado)
+                        </>
+                      )}
                     </div>
                   </div>
-                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2.5 rounded-lg">
-                    No modo de testes, nenhuma mensagem real da fila é enviada — apenas o envio de
-                    teste disparado aqui. O modo de produção permanecerá bloqueado até a completa
-                    homologação da integração com o conector local, prevenindo disparos indesejados.
-                  </p>
+                  {data?.sending_mode === 'producao' ? (
+                    <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 p-2.5 rounded-lg">
+                      Homologação concluída: mensagens REAIS dos agendamentos são entregues pelo
+                      conector local no horário programado (fuso de São Paulo). Itens já enviados
+                      nunca são reenviados (idempotência por wa_message_id). O envio de teste
+                      continua disponível aqui como verificação pontual.
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2.5 rounded-lg">
+                      No modo de testes, nenhuma mensagem real da fila é enviada — apenas o envio de
+                      teste disparado aqui. O modo de produção permanecerá bloqueado até a completa
+                      homologação da integração com o conector local, prevenindo disparos
+                      indesejados.
+                    </p>
+                  )}
                 </div>
 
                 {/* Resumo da fila */}

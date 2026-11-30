@@ -23,9 +23,17 @@
  * Job agendado nativo (cronAdd "* * * * *") materializa agendamentos ativos na
  * fila no fuso America/Sao_Paulo, com idempotência por idempotency_key.
  *
- * Homologação: envios reais bloqueados enquanto sending_mode === 'testes';
- * o envio de teste é sempre permitido. Resultado indeterminado nunca é
- * reprocessado automaticamente; enviado/entregue exigem ack real da biblioteca.
+ * v0.0.11 — MODO DE PRODUÇÃO ATIVO (homologação concluída: entrega física
+ * confirmada no WhatsApp real). /pending passa a servir itens REAIS
+ * (is_test = false) no horário programado; o fluxo de teste continua intacto
+ * (mesmo /test, mesmas salvaguardas). Idempotência de reenvio: um item com
+ * sent_at ou wa_message_id NUNCA volta para a fila, em nenhuma varredura —
+ * nem na recuperação de reservas vencidas (o item confirmado fica em
+ * 'processando' para revisão manual, como já fazia). O envio de teste segue
+ * permitido em ambos os modos (is_test = true), inclusive em produção: é a
+ * ferramenta de verificação pontual do administrador.
+ * Resultado indeterminado nunca é reprocessado automaticamente;
+ * enviado/entregue exigem ack real da biblioteca.
  */
 
 // ---------------------------------------------------------------------------
@@ -412,7 +420,9 @@ routerAdd(
     // Itens de TESTE em 'falhou' voltam a fluir — com TETO de tentativas (5 no
     // total) e janela de 30 minutos desde a última atualização, para nunca
     // reenfileirar em loop infinito a cada varredura. Revive itens de teste
-    // antigos travados com attempts >= max_attempts.
+    // antigos travados com attempts >= max_attempts. Mensagens REAIS não são
+    // reenfileiradas por esta varredura (falha real fica em 'falhou' para
+    // revisão manual), e NENHUM item com sent_at/wa_message_id volta aqui.
     try {
       const failedTests = e.app.findRecordsByFilter(
         'queue_items',
@@ -423,6 +433,8 @@ routerAdd(
       )
       for (const f of failedTests) {
         if (f.getInt('attempts', 0) >= 5) continue
+        // Idempotência absoluta: item com envio confirmado não reenfileira.
+        if (f.getString('sent_at', '') || f.getString('wa_message_id', '')) continue
         const upRaw = f.getString('updated', '')
         if (!upRaw) continue
         const up = new Date(String(upRaw).replace(' ', 'T').replace(/Z$/, '') + 'Z')
@@ -461,16 +473,35 @@ routerAdd(
       50,
       0,
     )
-    const out = items.map((r) => ({
-      id: r.id,
-      recipient_name: r.getString('recipient_name', ''),
-      recipient_phone: r.getString('recipient_phone', ''),
-      message_title: r.getString('message_title', ''),
-      content: r.getString('content_snapshot', ''),
-      scheduled_at: r.getString('scheduled_at', ''),
-      attempts: r.getInt('attempts', 0),
-      max_attempts: r.getInt('max_attempts', 3),
-    }))
+    const out = []
+    for (const r of items) {
+      // Idempotência ABSOLUTA de reenvio: item que já tem confirmação de envio
+      // (wa_message_id) não é entregue de novo ao conector, nunca. Um item
+      // 'programado' com ack registrado é um estado inválido (residual de
+      // falha/reprocessamento) e é corrigido na hora para o status final.
+      if (r.getString('wa_message_id', '')) {
+        r.set('status', 'enviado')
+        if (!r.getString('sent_at', '')) r.set('sent_at', nowIso())
+        r.set('reserved_until', '')
+        try {
+          e.app.save(r)
+          console.log('connector pending: item com ack reenviado a ' + r.id + ' → status enviado')
+        } catch (fixErr) {
+          console.warn('connector pending: falha ao corrigir item com ack:', fixErr)
+        }
+        continue
+      }
+      out.push({
+        id: r.id,
+        recipient_name: r.getString('recipient_name', ''),
+        recipient_phone: r.getString('recipient_phone', ''),
+        message_title: r.getString('message_title', ''),
+        content: r.getString('content_snapshot', ''),
+        scheduled_at: r.getString('scheduled_at', ''),
+        attempts: r.getInt('attempts', 0),
+        max_attempts: r.getInt('max_attempts', 3),
+      })
+    }
     return e.json(200, {
       items: out,
       sending_paused: cfg.getBool('sending_paused'),
@@ -572,17 +603,17 @@ routerAdd('POST', '/backend/v1/mhmixx/connector/reserve', (e) => {
     })
   }
 
-  // VERIFICAÇÃO 5 — modo de testes: apenas mensagens de teste criadas pelo
-  // Administrador geral (is_test = true) podem ser reservadas; mensagens de
-  // produção permanecem bloqueadas até a homologação (modo de produção).
-  if (cfg.getString('sending_mode', 'testes') !== 'producao' && !rec.getBool('is_test', false)) {
+  // VERIFICAÇÃO 5 — modo de operação. Em 'testes', apenas mensagens de teste
+  // criadas pelo Administrador geral (is_test = true) podem ser reservadas.
+  // Em 'producao' (homologação concluída, migration 0006), os dois fluxos são
+  // servidos: mensagens reais dos agendamentos e o envio de teste pontual do
+  // administrador (ferramenta de verificação, mantida em qualquer modo).
+  const isTestItem = rec.getBool('is_test', false)
+  if (cfg.getString('sending_mode', 'testes') !== 'producao' && !isTestItem) {
     return e.json(409, {
       error:
         'Modo de testes: apenas mensagens de teste são permitidas. Ative o modo de envio na tela Integrações.',
     })
-  }
-  if (cfg.getString('sending_mode', 'testes') === 'producao' && rec.getBool('is_test', false)) {
-    return e.json(409, { error: 'Mensagem de teste não pode ser reservada em modo de produção.' })
   }
 
   // Reserva atômica com lock de 10 minutos (expira e volta para a fila).
